@@ -1,0 +1,81 @@
+# HackerTune Android app (android/): release build check on GitHub's Linux runners.
+#
+# Every push touching android/** (or this file) and every manual run builds
+# `./gradlew assembleRelease` and uploads the APK as a workflow artifact.
+#
+# Signing: the APK is signed only when the secrets SIGNING_STORE_B64 (base64 keystore),
+# SIGNING_STORE_PASSWORD, SIGNING_KEY_ALIAS and SIGNING_KEY_PASSWORD exist; otherwise it is
+# unsigned (a build check, not installable). Updates only install over an existing copy signed
+# with the same key, so the phone build is currently signed on the server, not here.
+
+name: android
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle.kts
+            android/gradle/wrapper/gradle-wrapper.properties
+
+      - name: Android SDK packages
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.1" > /dev/null
+
+      - name: Signing key (optional)
+        env:
+          SIGNING_STORE_B64: ${{ secrets.SIGNING_STORE_B64 }}
+        run: |
+          if [ -n "$SIGNING_STORE_B64" ]; then
+            echo "$SIGNING_STORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "SIGNING_STORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "signed build"
+          else
+            echo "no signing secrets: unsigned build"
+          fi
+
+      - name: Build release APK
+        env:
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          CFV_KEYSTORE_PROPS: /nonexistent
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleRelease
+          ls -l app/build/outputs/apk/release/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hackertune-android-${{ github.run_number }}
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Clean up key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"

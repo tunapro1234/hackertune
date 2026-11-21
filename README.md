@@ -80,6 +80,8 @@ bp open youtube-curator $PWD/agents/curator --claude --parent youtube
 
 iOS uygulaması (WKWebView kabuğu, arka plan sesi) `ios/` altında; Mac gerekmez, GitHub Actions'ta derlenip TestFlight'a
 yüklenir. Adımlar: [ios/README.md](ios/README.md).
+Android kabuğu (WebView, MediaSession + ön plan servisiyle ekran kapalı ses, PiP) `android/` altında; GitHub Actions
+her değişiklikte APK derler. Ayrıntı: [android/README.md](android/README.md).
 
 Her agent'ın modeli ve kancası `agents/<ad>/.claude/settings.local.json` içinde, talimatları `agents/<ad>/CLAUDE.md`.
 Bu dosyalardaki `/srv/youtube` yolları mutlaktır; başka bir dizine kurduysan `grep -rl /srv/youtube agents | xargs sed -i

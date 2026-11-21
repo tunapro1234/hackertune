@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">HackerTune</string>
+    <string name="offline_title">HackerTune\'a ulaşılamıyor</string>
+    <string name="retry">Tekrar dene</string>
+    <string name="no_app">Bu bağlantıyı açacak uygulama yok</string>
+    <string name="server_down">Sunucu şu an yanıt vermiyor (HTTP %1$d).</string>
+    <string name="channel_playback">Oynatma</string>
+    <string name="act_play">Oynat</string>
+    <string name="act_pause">Duraklat</string>
+    <string name="act_next">Sonraki</string>
+    <string name="act_prev">Başa sar</string>
+    <string name="act_back">15 sn geri</string>
+    <string name="act_fwd">30 sn ileri</string>
+    <string name="act_stop">Kapat</string>
+</resources>
