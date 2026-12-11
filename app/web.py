@@ -14,12 +14,13 @@ from urllib.parse import parse_qs, quote, urlparse
 
 import httpx
 
-from . import agents, channel, chat, config, db, llm, reco, showcase, tools, yt
+from . import agents, channel, chat, config, db, llm, reco, showcase, telemetry, tools, yt
 from .pipeline import get_profile
 
 db.init()
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.mount("/static", StaticFiles(directory=config.STATIC), name="static")
+app.include_router(telemetry.router)  # POST /api/ev: behaviour log
 PUBLIC = config.PUBLIC_URL
 
 
@@ -130,9 +131,10 @@ async def areas():
 
 
 @app.get("/api/feed")
-async def feed(request: Request, page: int = 0, seed: str = "0", area: str = None):
+async def feed(request: Request, page: int = 0, seed: str = "0", area: str = None, mode: str = None):
     con, uid = con_user(request)
-    return await asyncio.to_thread(reco.build_feed, con, uid, max(0, min(page, 40)), seed[:20], area or None)
+    return await asyncio.to_thread(reco.build_feed, con, uid, max(0, min(page, 40)), seed[:20], area or None,
+                                   mode=mode or None, log=True)
 
 
 @app.get("/api/search")

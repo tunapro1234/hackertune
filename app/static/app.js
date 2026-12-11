@@ -119,7 +119,7 @@ async function route() {
   document.title = TITLE;
   window.scrollTo(0, 0);
   try {
-    if (p === "/") await pageFeed(qs.get("area"));
+    if (p === "/") await pageFeed(qs.get("area"), qs.get("mode"));
     else if (p === "/showcase") await pageShowcase();
     else if (p.startsWith("/v/")) await pageWatch(p.slice(3), Number(qs.get("t")) || null);
     else if (p.startsWith("/c/")) await pageChannel(decodeURIComponent(p.slice(3)), qs.get("sort") || "latest");
@@ -150,7 +150,7 @@ const chanLink = (it, cls = "chan") => it.channel ? `<a class="${cls}" href="${c
 function cardHTML(it, o = {}) {
   const prog = it.pos && it.dur ? `<span class="prog"><i style="width:${Math.min(100, (100 * it.pos) / it.dur)}%"></i></span>` : "";
   const why = [it.pool_name, it.why].filter(Boolean).join(": ");
-  return `<article class="card" data-vid="${it.vid}" data-title="${esc(it.title)}" data-channel="${esc(it.channel || "")}" data-dur="${it.duration || ""}" data-later="${it.later ? 1 : 0}">
+  return `<article class="card" data-vid="${it.vid}" data-title="${esc(it.title)}" data-channel="${esc(it.channel || "")}" data-dur="${it.duration || ""}" data-later="${it.later ? 1 : 0}"${it.pool ? ` data-pool="${esc(it.pool)}"` : ""}>
     <a class="thumb" href="/v/${it.vid}" data-link>${thumb(it.vid)}${o.num ? `<span class="num">${o.num}</span>` : ""}${it.duration ? `<span class="dur">${fmtDur(it.duration)}</span>` : ""}${prog}</a>
     <div class="info">
       <div><a class="title" href="/v/${it.vid}" data-link title="${esc(it.title)}">${esc(it.title)}</a>
@@ -474,8 +474,11 @@ const welcomeHTML = () => `<section class="welcome" id="welcome">
     <a class="step" href="/showcase" data-link><span class="ic">${I.star}</span><span><b>Open your showcase</b><span>Series and surprising picks your curator agent chose for you.</span></span></a>
   </div>
 </section>`;
-async function pageFeed(area) {
+async function pageFeed(area, mode) {
   state.area = area || null;
+  state.mode = mode === "explore" ? "explore" : null;
+  // a new feed session (seed) when coming back after a while: the server skips cards it already showed
+  if (!state.seedAt || Date.now() - state.seedAt > 10 * 60e3) { state.seed = String(Math.floor(Math.random() * 1e6)); state.seedAt = Date.now(); }
   if (!state.areas) state.areas = await api("/api/areas").catch(() => []);
   const me = await api("/api/me").catch(() => null);
   state.me = me;
@@ -484,6 +487,7 @@ async function pageFeed(area) {
   main.innerHTML = `
     ${first ? welcomeHTML() : ""}
     ${segBar("feed", `<button class="fbtn ${showF ? "on" : ""}" id="fbtn">${I.filt}Filters</button>
+      <button class="fbtn ${state.mode ? "on" : ""}" id="xbtn" title="Fields you haven't explored yet">${I.spark}Explore</button>
       <div class="chips" id="areas" ${showF ? "" : "hidden"}>
         <button class="chip ${!state.area ? "on" : ""}" data-area="">All</button>
         ${state.areas.map((a) => `<button class="chip ${state.area === a.id ? "on" : ""}" data-area="${a.id}">${esc(a.name)}</button>`).join("")}
@@ -492,12 +496,13 @@ async function pageFeed(area) {
     <button class="btn more" id="more" hidden>Load more</button>`;
   if ($("#wx")) $("#wx").onclick = () => { ls.set("welcomeDone", true); $("#welcome").remove(); };
   $("#fbtn").onclick = () => { const h = !$("#areas").hidden; $("#areas").hidden = h; $("#fbtn").classList.toggle("on", !h); ls.set("filtersOpen", !h); };
-  $("#areas").addEventListener("click", (e) => { const c = e.target.closest(".chip"); if (!c) return; go(c.dataset.area ? `/?area=${c.dataset.area}` : "/"); });
+  $("#areas").addEventListener("click", (e) => { const c = e.target.closest(".chip"); if (!c) return; go(c.dataset.area ? `/?area=${c.dataset.area}${state.mode ? "&mode=explore" : ""}` : (state.mode ? "/?mode=explore" : "/")); });
+  $("#xbtn").onclick = () => { const q = new URLSearchParams(); if (state.area) q.set("area", state.area); if (!state.mode) q.set("mode", "explore"); go(q.toString() ? `/?${q}` : "/"); };
   bindCards($("#grid"));
   let page = 0, loading = false;
   const load = async () => {
     if (loading) return; loading = true;
-    const d = await api(`/api/feed?page=${page}&seed=${state.seed}${state.area ? `&area=${state.area}` : ""}`);
+    const d = await api(`/api/feed?page=${page}&seed=${state.seed}${state.area ? `&area=${state.area}` : ""}${state.mode ? "&mode=explore" : ""}`);
     const g = $("#grid"); if (!g) return;
     if (page === 0) g.innerHTML = "";
     g.insertAdjacentHTML("beforeend", d.items.map((it) => cardHTML(it)).join("") || (page === 0 ? `<div class="empty">No videos left with this filter.</div>` : ""));
@@ -1255,7 +1260,7 @@ async function pageAbout() {
   <section class="panel"><h3>4 · Watch history</h3><p>Everything you watch or listen to is saved to <a href="/history" data-link>History</a> with the second you stopped at; open it again to continue. Anything watched for more than 30 seconds leaves the feed.</p></section>
   <section class="panel"><h3>5 · Video chat and an algorithm you steer by talking</h3><p>The watch page has a chat that reads the video's transcript, card and HN comments; click a timestamp to jump there. On the <a href="/algorithm" data-link>Algorithm</a> page your profile is out in the open; talking to it updates the profile.</p></section>
   <h2 style="margin-top:24px">Account and privacy</h2>
-  <p>There are no accounts. Your browser gets a random identity cookie; your likes, subscriptions, history, profile and chats live on the server under that identity. To move to another device, open your sync link (don't share it):</p>
+  <p>There are no accounts. Your browser gets a random identity cookie; your likes, subscriptions, history, profile and chats live on the server under that identity. What you open, play, skip and scroll past is recorded on this server to personalise your recommendations. To move to another device, open your sync link (don't share it):</p>
   <div class="copy">${esc(me.sync_url)}</div>
   <p class="small muted" style="margin-top:10px">Video, audio and thumbnails are streamed from YouTube through this server and not stored; your browser doesn't contact YouTube. Chat messages are sent to Anthropic's Claude model to produce replies.</p>
   <h2 style="margin-top:24px">Credits</h2>
