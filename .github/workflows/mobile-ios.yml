@@ -1,0 +1,174 @@
+# HackerTune native app (mobile/, Expo) -> TestFlight, on GitHub's macOS runners. Manual runs only.
+#
+# Same bundle id (xyz.tunapro.hackertune), App Store record, certificate, profile and secrets as ios.yml (the
+# WebView shell), so the build arrives in TestFlight as HackerTune 2.0.0. Build number = 1000 + run number, so it
+# is always above the shell's builds. Skips (green) when the secrets are missing. See mobile/README.md.
+
+name: mobile-ios
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-ios-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  testflight:
+    name: Expo prebuild + archive + upload to TestFlight
+    runs-on: macos-26
+    timeout-minutes: 75
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      DIST_CERT_P12: ${{ secrets.DIST_CERT_P12 }}
+      DIST_CERT_PASSWORD: ${{ secrets.DIST_CERT_PASSWORD }}
+      PROFILE_B64: ${{ secrets.PROFILE_B64 }}
+    steps:
+      - name: Check secrets
+        id: creds
+        run: |
+          echo "HT_BUILD_NUMBER=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+          if [ -z "$ASC_KEY_ID" ] || [ -z "$ASC_ISSUER_ID" ] || [ -z "$ASC_KEY_P8" ] || [ -z "$APPLE_TEAM_ID" ] \
+             || [ -z "$DIST_CERT_P12" ] || [ -z "$DIST_CERT_PASSWORD" ] || [ -z "$PROFILE_B64" ]; then
+            echo "::notice::Signing/App Store Connect secrets not set: skipping (see ios/README.md)."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v5
+        if: steps.creds.outputs.ok == 'true'
+
+      - uses: actions/setup-node@v5
+        if: steps.creds.outputs.ok == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Install JS dependencies
+        if: steps.creds.outputs.ok == 'true'
+        working-directory: mobile
+        run: npm ci
+
+      - name: Typecheck
+        if: steps.creds.outputs.ok == 'true'
+        working-directory: mobile
+        run: npx tsc --noEmit
+
+      - name: Generate the Xcode project (expo prebuild) + pods
+        if: steps.creds.outputs.ok == 'true'
+        working-directory: mobile
+        run: |
+          xcodebuild -version
+          CI=1 npx expo prebuild --platform ios --clean
+          ls ios
+
+      - name: Install signing certificate and profile
+        if: steps.creds.outputs.ok == 'true'
+        run: |
+          KC="$RUNNER_TEMP/signing.keychain-db"
+          KC_PW="$(uuidgen)"
+          security create-keychain -p "$KC_PW" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KC_PW" "$KC"
+          printf '%s' "$DIST_CERT_P12" | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          security import "$RUNNER_TEMP/dist.p12" -k "$KC" -P "$DIST_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          rm -f "$RUNNER_TEMP/dist.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PW" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          PROFILE="$RUNNER_TEMP/profile.mobileprovision"
+          printf '%s' "$PROFILE_B64" | base64 --decode > "$PROFILE"
+          security cms -D -i "$PROFILE" > "$RUNNER_TEMP/profile.plist"
+          UUID=$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$RUNNER_TEMP/profile.plist")
+          NAME=$(/usr/libexec/PlistBuddy -c 'Print :Name' "$RUNNER_TEMP/profile.plist")
+          for d in "$HOME/Library/MobileDevice/Provisioning Profiles" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
+            mkdir -p "$d" && cp "$PROFILE" "$d/$UUID.mobileprovision"
+          done
+          echo "PROFILE_NAME=$NAME" >> "$GITHUB_ENV"
+          echo "SIGNING_KEYCHAIN=$KC" >> "$GITHUB_ENV"
+
+      - name: Manual signing for the app target only
+        # Signing flags on the xcodebuild command line would also hit the Pods targets and fail; set them only in
+        # the app target's build configurations (the ones carrying the app's bundle id).
+        if: steps.creds.outputs.ok == 'true'
+        working-directory: mobile/ios
+        run: |
+          python3 - <<'PY'
+          import os, re
+          p = "HackerTune.xcodeproj/project.pbxproj"
+          s = open(p).read()
+          add = ('CODE_SIGN_STYLE = Manual; CODE_SIGN_IDENTITY = "Apple Distribution"; '
+                 f'DEVELOPMENT_TEAM = {os.environ["APPLE_TEAM_ID"]}; '
+                 f'PROVISIONING_PROFILE_SPECIFIER = "{os.environ["PROFILE_NAME"]}"; ')
+          s, n = re.subn(r'(PRODUCT_BUNDLE_IDENTIFIER = "?xyz\.tunapro\.hackertune"?;)', add + r'\1', s)
+          s = re.sub(r'\n\s*CODE_SIGN_STYLE = Automatic;', '', s)
+          print("app configurations patched:", n)
+          assert n >= 1
+          open(p, "w").write(s)
+          PY
+
+      - name: Archive
+        if: steps.creds.outputs.ok == 'true'
+        working-directory: mobile/ios
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -workspace HackerTune.xcworkspace \
+            -scheme HackerTune \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/HackerTune.xcarchive" \
+            OTHER_CODE_SIGN_FLAGS="--keychain $SIGNING_KEYCHAIN" \
+            | tee "$RUNNER_TEMP/archive.log" | grep -E "error:|warning: .*signing|ARCHIVE" || true
+          test -d "$RUNNER_TEMP/HackerTune.xcarchive" || { tail -80 "$RUNNER_TEMP/archive.log"; exit 1; }
+
+      - name: Export .ipa
+        if: steps.creds.outputs.ok == 'true'
+        run: |
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>export</string>
+            <key>teamID</key><string>${APPLE_TEAM_ID}</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>signingCertificate</key><string>Apple Distribution</string>
+            <key>provisioningProfiles</key>
+            <dict><key>xyz.tunapro.hackertune</key><string>${PROFILE_NAME}</string></dict>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+            <key>uploadSymbols</key><true/>
+          </dict>
+          </plist>
+          PLIST
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/HackerTune.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/export"
+          ls -la "$RUNNER_TEMP/export"
+
+      - name: Upload to App Store Connect
+        if: steps.creds.outputs.ok == 'true'
+        run: |
+          KEY="$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          mkdir -p "$(dirname "$KEY")"
+          printf '%s\n' "$ASC_KEY_P8" > "$KEY"
+          chmod 600 "$KEY"
+          xcrun altool --upload-app --type ios \
+            --file "$(ls "$RUNNER_TEMP"/export/*.ipa | head -1)" \
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+          echo "::notice::HackerTune 2.0.0 (${HT_BUILD_NUMBER}) uploaded; it shows in TestFlight after processing (5-30 min)."
+
+      - name: Clean up keys
+        if: always() && steps.creds.outputs.ok == 'true'
+        run: |
+          rm -f "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          [ -n "$SIGNING_KEYCHAIN" ] && security delete-keychain "$SIGNING_KEYCHAIN" || true
