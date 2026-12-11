@@ -10,7 +10,7 @@ WorkingDirectory=/srv/youtube
 Environment=FASTEMBED_CACHE_PATH=/srv/youtube/var/models
 Environment=HF_HUB_OFFLINE=1
 EnvironmentFile=-/srv/youtube/yt.env
-ExecStart=/srv/youtube/.venv/bin/python -m uvicorn app.web:app --host 127.0.0.1 --port 3030 --proxy-headers --forwarded-allow-ips 127.0.0.1 --no-access-log
+ExecStart=/srv/youtube/.venv/bin/python -m uvicorn app.web:app --host 127.0.0.1 --port 3030 --proxy-headers --forwarded-allow-ips 127.0.0.1 --no-access-log --loop asyncio
 Restart=always
 RestartSec=3
 MemoryMax=1500M
