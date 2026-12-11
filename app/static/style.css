@@ -177,6 +177,15 @@ a.step:hover { border-color: var(--accent); transform: translateY(-1px); }
 .player { position: relative; aspect-ratio: 16/9; border-radius: 16px; overflow: hidden; background: #000; }
 .player iframe, .player #ytp { width: 100%; height: 100%; border: 0; display: block; }
 .player video#ytp { object-fit: contain; background: #000; }
+/* native feel: no tap delay / double-tap zoom, no selection or callout on long press (hold = 2x) */
+.player { touch-action: manipulation; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+.player .hold2x { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 3; pointer-events: none; display: inline-flex; align-items: center; gap: 3px; padding: 5px 12px; border-radius: 999px; background: rgba(0,0,0,.6); color: #fff; font-size: 13px; font-weight: 650; backdrop-filter: blur(6px); }
+.player .hold2x svg { width: 14px; height: 14px; fill: currentColor; }
+.player .dtap { position: absolute; top: 0; bottom: 0; width: 36%; z-index: 3; pointer-events: none; display: grid; place-items: center; color: #fff; font-size: 13px; font-weight: 650; animation: dtap .7s ease-out forwards; }
+.player .dtap.l { left: 0; border-radius: 0 999px 999px 0; background: radial-gradient(circle at 35% 50%, rgba(255,255,255,.3), rgba(255,255,255,.1) 70%); }
+.player .dtap.r { right: 0; border-radius: 999px 0 0 999px; background: radial-gradient(circle at 65% 50%, rgba(255,255,255,.3), rgba(255,255,255,.1) 70%); }
+.player .dtap span { background: rgba(0,0,0,.45); padding: 4px 11px; border-radius: 999px; }
+@keyframes dtap { 0% { opacity: 0; } 12% { opacity: 1; } 100% { opacity: 0; } }
 .player .audio-cover { position: absolute; inset: 0; display: grid; place-items: center; background: #000 center/cover no-repeat; }
 .player .audio-cover::before { content: ""; position: absolute; inset: 0; background: rgba(8,8,10,.6); backdrop-filter: blur(6px); }
 .player .audio-cover div { position: relative; text-align: center; color: #fff; padding: 16px; }
