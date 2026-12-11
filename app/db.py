@@ -98,6 +98,16 @@ CREATE TABLE IF NOT EXISTS channel_reviews (  -- curator-written channel review,
   id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT, channel_id TEXT, created_at REAL, review TEXT, job_id INTEGER
 );
 CREATE INDEX IF NOT EXISTS channel_reviews_uc ON channel_reviews(uid, channel_id, id);
+CREATE TABLE IF NOT EXISTS feed_served (     -- every home-feed card sent to a client (impression fatigue in reco.build_feed)
+  uid TEXT, vid TEXT, ts REAL, pool TEXT,
+  rank INTEGER,                      -- position in that feed (page*per_page + i)
+  seed TEXT,                         -- client feed session; servings of the same seed don't fatigue each other
+  req TEXT,                          -- feed request id (one per /api/feed response)
+  score REAL,                        -- the card's score in its pool
+  p REAL,                            -- selection probability (randomised slots only, for off-policy evaluation)
+  policy TEXT                        -- ranking policy version (reco.POLICY)
+);
+CREATE INDEX IF NOT EXISTS feed_served_uid ON feed_served(uid, ts);
 """
 
 
@@ -127,6 +137,10 @@ def init():
     for c, t in (("hidden_s", "REAL DEFAULT 0"), ("ua", "TEXT")):  # ekran kapalı/arka planda çalan saniye; cihaz
         if c not in wcols:
             con.execute(f"ALTER TABLE watch ADD COLUMN {c} {t}")
+    fcols = {r["name"] for r in con.execute("PRAGMA table_info(feed_served)")}
+    for c, t in (("req", "TEXT"), ("score", "REAL"), ("p", "REAL"), ("policy", "TEXT")):
+        if c not in fcols:
+            con.execute(f"ALTER TABLE feed_served ADD COLUMN {c} {t}")
     jcols = {r["name"] for r in con.execute("PRAGMA table_info(jobs)")}
     if "scratch" not in jcols:  # iş başına geçici veri (küratörün katalog dışında gördüğü videolar)
         con.execute("ALTER TABLE jobs ADD COLUMN scratch TEXT")

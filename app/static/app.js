@@ -119,7 +119,7 @@ async function route() {
   document.title = TITLE;
   window.scrollTo(0, 0);
   try {
-    if (p === "/") await pageFeed(qs.get("area"));
+    if (p === "/") await pageFeed(qs.get("area"), qs.get("mode"));
     else if (p === "/showcase") await pageShowcase();
     else if (p.startsWith("/v/")) await pageWatch(p.slice(3), Number(qs.get("t")) || null);
     else if (p.startsWith("/c/")) await pageChannel(decodeURIComponent(p.slice(3)), qs.get("sort") || "latest");
@@ -410,8 +410,11 @@ const welcomeHTML = () => `<section class="welcome" id="welcome">
     <a class="step" href="/showcase" data-link><span class="ic">${I.star}</span><span><b>Open your showcase</b><span>Series and surprising picks your curator agent chose for you.</span></span></a>
   </div>
 </section>`;
-async function pageFeed(area) {
+async function pageFeed(area, mode) {
   state.area = area || null;
+  state.mode = mode === "explore" ? "explore" : null;
+  // a new feed session (seed) when coming back after a while: the server skips cards it already showed
+  if (!state.seedAt || Date.now() - state.seedAt > 10 * 60e3) { state.seed = String(Math.floor(Math.random() * 1e6)); state.seedAt = Date.now(); }
   if (!state.areas) state.areas = await api("/api/areas").catch(() => []);
   const me = await api("/api/me").catch(() => null);
   state.me = me;
@@ -420,6 +423,7 @@ async function pageFeed(area) {
   main.innerHTML = `
     ${first ? welcomeHTML() : ""}
     ${segBar("feed", `<button class="fbtn ${showF ? "on" : ""}" id="fbtn">${I.filt}Filters</button>
+      <button class="fbtn ${state.mode ? "on" : ""}" id="xbtn" title="Fields you haven't explored yet">${I.spark}Explore</button>
       <div class="chips" id="areas" ${showF ? "" : "hidden"}>
         <button class="chip ${!state.area ? "on" : ""}" data-area="">All</button>
         ${state.areas.map((a) => `<button class="chip ${state.area === a.id ? "on" : ""}" data-area="${a.id}">${esc(a.name)}</button>`).join("")}
@@ -428,12 +432,13 @@ async function pageFeed(area) {
     <button class="btn more" id="more" hidden>Load more</button>`;
   if ($("#wx")) $("#wx").onclick = () => { ls.set("welcomeDone", true); $("#welcome").remove(); };
   $("#fbtn").onclick = () => { const h = !$("#areas").hidden; $("#areas").hidden = h; $("#fbtn").classList.toggle("on", !h); ls.set("filtersOpen", !h); };
-  $("#areas").addEventListener("click", (e) => { const c = e.target.closest(".chip"); if (!c) return; go(c.dataset.area ? `/?area=${c.dataset.area}` : "/"); });
+  $("#areas").addEventListener("click", (e) => { const c = e.target.closest(".chip"); if (!c) return; go(c.dataset.area ? `/?area=${c.dataset.area}${state.mode ? "&mode=explore" : ""}` : (state.mode ? "/?mode=explore" : "/")); });
+  $("#xbtn").onclick = () => { const q = new URLSearchParams(); if (state.area) q.set("area", state.area); if (!state.mode) q.set("mode", "explore"); go(q.toString() ? `/?${q}` : "/"); };
   bindCards($("#grid"));
   let page = 0, loading = false;
   const load = async () => {
     if (loading) return; loading = true;
-    const d = await api(`/api/feed?page=${page}&seed=${state.seed}${state.area ? `&area=${state.area}` : ""}`);
+    const d = await api(`/api/feed?page=${page}&seed=${state.seed}${state.area ? `&area=${state.area}` : ""}${state.mode ? "&mode=explore" : ""}`);
     const g = $("#grid"); if (!g) return;
     if (page === 0) g.innerHTML = "";
     g.insertAdjacentHTML("beforeend", d.items.map((it) => cardHTML(it)).join("") || (page === 0 ? `<div class="empty">No videos left with this filter.</div>` : ""));
