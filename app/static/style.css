@@ -60,7 +60,7 @@ svg { width: 22px; height: 22px; fill: currentColor; flex: none; }
 .side .credit { font-size: 12px; color: var(--ink3); padding: 28px 12px 12px; line-height: 1.55; }
 .side .credit a { display: inline; height: auto; padding: 0; text-decoration: underline; color: inherit; font-weight: 400; }
 .scrim { position: fixed; inset: 0; background: rgba(20,20,19,.32); z-index: 24; }
-body.mini-on main { padding-bottom: 120px; }
+body.mini-on main { padding-bottom: calc(112px + env(safe-area-inset-bottom)); }
 
 main { margin-left: var(--side); padding: calc(var(--top) + 28px) 40px 72px; outline: none; min-height: 100vh; }
 body.watching .side { transform: translateX(-100%); transition: transform .2s; box-shadow: var(--shadow); }
@@ -317,18 +317,33 @@ th { color: var(--ink3); font-weight: 400; font-size: 13px; border-top: 0; }
 .hrow .m { font-size: 13.5px; color: var(--ink3); margin-top: 4px; }
 
 /* ---------- mini player (background listening) ---------- */
-.mini { position: fixed; left: 12px; right: 12px; bottom: 12px; z-index: 35; background: var(--glass); backdrop-filter: saturate(180%) blur(18px); -webkit-backdrop-filter: saturate(180%) blur(18px); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); margin-bottom: env(safe-area-inset-bottom); overflow: hidden; max-width: 920px; margin-left: auto; margin-right: auto; }
-.mini-bar input { display: block; width: 100%; margin: 0; height: 12px; margin-top: -5px; accent-color: var(--accent); cursor: pointer; background: none; }
-.mini-row { display: flex; align-items: center; gap: 4px; padding: 2px 10px 8px; }
+.mini { position: fixed; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 35; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); overflow: hidden; max-width: 920px; margin: 0 auto; }
+/* progress: a thin bar on the card's top edge (YouTube mini style). The range stays draggable: the strip under the
+   bar is its touch zone, the thumb is invisible at rest and the fill is the thumb's border-image running left of it. */
+.mini-bar { height: 14px; }
+.mini-bar input { -webkit-appearance: none; appearance: none; display: block; width: 100%; height: 14px; margin: 0; padding: 0; border: 0; overflow: hidden; cursor: pointer; touch-action: none;
+  background: linear-gradient(var(--line), var(--line)) 0 0 / 100% 3px no-repeat; --bh: 3px; }
+.mini-bar input:active { --bh: 5px; background-size: 100% 5px; }
+.mini-bar input::-webkit-slider-runnable-track { -webkit-appearance: none; height: 14px; background: none; border: 0; }
+.mini-bar input::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 20px; height: 14px; border: 0; background: none; box-shadow: none;
+  border-image: linear-gradient(var(--accent) var(--bh), transparent 0) 0 0 0 1 / 0 0 0 100vw / 0 0 0 100vw; }
+.mini-bar input:active::-webkit-slider-thumb { background: radial-gradient(circle at 50% 5px, var(--accent) 5px, transparent 5.5px); }
+.mini-bar input::-moz-range-track { height: 3px; background: var(--line); border: 0; }
+.mini-bar input::-moz-range-progress { height: 3px; background: var(--accent); }
+.mini-bar input::-moz-range-thumb { width: 0; height: 0; border: 0; opacity: 0; }
+@supports (-moz-appearance: none) { .mini-bar input { height: 3px; } .mini-bar { height: 10px; } }
+.mini-row { display: flex; align-items: center; gap: 4px; padding: 0 10px 10px; }
 .mini-thumb { width: 88px; aspect-ratio: 16/9; border-radius: 6px; background: var(--surface) center/cover; flex: none; }
 .mini-txt { flex: 1; min-width: 0; padding: 0 8px; }
 .mini-txt a { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mini-txt span { display: block; font-size: 12.5px; color: var(--ink3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mini .ib { width: 40px; height: 40px; flex: none; }
+.mini .ib svg { width: 22px; height: 22px; overflow: visible; }
 .mini .ib.play { background: var(--ink); color: var(--bg); border-radius: 50%; }
 
 #toast { visibility: hidden; opacity: 0; position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(80px); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: var(--r); font-size: 14px; font-weight: 500; transition: transform .25s, opacity .25s; z-index: 60; max-width: calc(100vw - 32px); box-shadow: var(--shadow); }
 #toast.show { visibility: visible; opacity: 1; transform: translateX(-50%) translateY(0); }
-body.mini-on #toast { bottom: 120px; }
+body.mini-on #toast { bottom: calc(96px + env(safe-area-inset-bottom)); }
 .skel { background: linear-gradient(90deg, var(--surface), var(--hover), var(--surface)); background-size: 200% 100%; animation: sk 1.2s infinite; border-radius: var(--r); }
 @keyframes sk { to { background-position: -200% 0; } }
 
@@ -378,10 +393,12 @@ body.mini-on #toast { bottom: 120px; }
   .hrow { grid-template-columns: 150px minmax(0,1fr) 32px; gap: 10px; }
   .hrow .t { font-size: 14px; line-height: 20px; }
   .panel { padding: 18px 0 4px; }
-  .mini { left: 8px; right: 8px; bottom: 8px; border-radius: 12px; }
-  .mini-thumb { width: 60px; }
-  .mini-row { padding: 2px 6px 8px; gap: 0; }
-  .mini .ib { width: 36px; height: 36px; }
+  .mini { left: 8px; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); border-radius: 12px; }
+  .mini-thumb { width: 64px; }
+  .mini-row { padding: 0 6px 10px 10px; gap: 4px; }
+  .mini-txt { padding: 0 4px 0 6px; }
+  .mini-txt a { font-size: 14px; }
+  .mini-txt span { font-size: 12px; }
   .mini #miniRate, .mini #miniBack { display: none; }
   .actions .btn .lbl-long { display: none; }
   .seg { margin-right: 0; gap: 2px; }
@@ -391,7 +408,7 @@ body.mini-on #toast { bottom: 120px; }
   .actions { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .actions .btn { flex: none; }
 }
-@media (max-width: 380px) {
+@media (max-width: 340px) {
   .mini #miniNext { display: none; }
 }
 @media (hover: hover) and (pointer: fine) { .autobg { display: none !important; } }
