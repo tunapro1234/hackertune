@@ -344,6 +344,8 @@ function loadYT() {
   ytReady = new Promise((res, rej) => {
     if (window.YT && window.YT.Player) return res(window.YT);
     const fail = () => { ytBlocked = true; rej(new Error("YouTube unreachable")); };
+    // ?proxy=1 forces the server-proxy mode for this tab (for testing without a YouTube block); ?proxy=0 turns it off
+    try { const q = new URLSearchParams(location.search).get("proxy"); if (q != null) sessionStorage.setItem("htProxy", q); if (sessionStorage.getItem("htProxy") === "1") return fail(); } catch (e) {}
     const t = setTimeout(fail, 10000);
     window.onYouTubeIframeAPIReady = () => { clearTimeout(t); res(window.YT); };
     const s = document.createElement("script"); s.src = "https://www.youtube.com/iframe_api"; s.async = true;
