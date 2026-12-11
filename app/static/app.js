@@ -8,10 +8,19 @@ const TITLE = "HackerTune";
 const ls = { get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} } };
 const isPhone = () => matchMedia("(hover: none) and (pointer: coarse)").matches;
 
+/* "You're offline" once per offline period: the first failed fetch says it, later ones stay quiet until a fetch works
+   again or the browser reports it is back online. */
+let offlineSaid = false;
+window.addEventListener("online", () => { offlineSaid = false; });
 async function api(path, opts = {}) {
   const o = { headers: {}, ...opts };
   if (o.body && typeof o.body !== "string") { o.body = JSON.stringify(o.body); o.headers["Content-Type"] = "application/json"; }
-  const r = await fetch(path, o);
+  let r;
+  try { r = await fetch(path, o); } catch (e) {
+    if (e && e.name === "TypeError" && !offlineSaid) { offlineSaid = true; toast("You're offline"); }
+    throw e;
+  }
+  offlineSaid = false;
   let d = null;
   try { d = await r.json(); } catch (e) {}
   if (!r.ok) throw new Error((d && (d.error || d.detail)) || `HTTP ${r.status}`);
@@ -55,6 +64,8 @@ const I = {
   hide: '<svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM4 12a8 8 0 0 1 12.9-6.3L5.7 16.9A7.9 7.9 0 0 1 4 12zm8 8a7.9 7.9 0 0 1-4.9-1.7L18.3 7.1A8 8 0 0 1 12 20z"/></svg>',
   listen: '<svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 0 0-9 9v7a2 2 0 0 0 2 2h3v-8H5v-1a7 7 0 0 1 14 0v1h-3v8h3a2 2 0 0 0 2-2v-7a9 9 0 0 0-9-9z"/></svg>',
   yt: '<svg viewBox="0 0 24 24"><path d="M19 19H5V5h7V3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7h-2v7zM14 3v2h3.6l-9.8 9.8 1.4 1.4L19 6.4V10h2V3h-7z"/></svg>',
+  share: '<svg viewBox="0 0 24 24"><path d="M14 9V5l7 7-7 7v-4.1c-5 0-8.5 1.6-11 5.1 1-5 4-10 11-11z"/></svg>',
+  link: '<svg viewBox="0 0 24 24"><path d="M3.9 12a3.1 3.1 0 0 1 3.1-3.1h4V7H7a5 5 0 0 0 0 10h4v-1.9H7A3.1 3.1 0 0 1 3.9 12zM8 13h8v-2H8v2zm9-6h-4v1.9h4a3.1 3.1 0 0 1 0 6.2h-4V17h4a5 5 0 0 0 0-10z"/></svg>',
   dots: '<svg viewBox="0 0 24 24"><path d="M12 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm0 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm0 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg>',
   up: '<svg viewBox="0 0 24 24"><path d="M2 21h4V9H2v12zm20-11a2 2 0 0 0-2-2h-6.3l1-4.6v-.3c0-.4-.2-.8-.4-1.1L13.2 1 6.6 7.6C6.2 8 6 8.5 6 9v10a2 2 0 0 0 2 2h9c.8 0 1.5-.5 1.8-1.2l3-7.1c.1-.2.2-.5.2-.7v-2z"/></svg>',
   down: '<svg viewBox="0 0 24 24"><path d="M22 3h-4v12h4V3zM2 14a2 2 0 0 0 2 2h6.3l-1 4.6v.3c0 .4.2.8.4 1.1l1.1 1L17.4 16.4c.4-.4.6-.9.6-1.4V5a2 2 0 0 0-2-2H7c-.8 0-1.5.5-1.8 1.2l-3 7.1c-.1.2-.2.5-.2.7v2z"/></svg>',
@@ -82,9 +93,15 @@ $("#menuBtn").addEventListener("click", () => {
   else document.body.classList.toggle("side-collapsed");
 });
 $("#scrim").addEventListener("click", () => setMenu(false));
+// the theme button shows where a click takes you: a sun in dark mode, a moon in light mode
+const THEME_ICON = { moon: "M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36A5.5 5.5 0 0 1 13.36 3.1 9 9 0 0 0 12 3z",
+  sun: "M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10zM11 1h2v3h-2zm0 19h2v3h-2zM1 11h3v2H1zm19 0h3v2h-3zM4.22 5.64l1.42-1.42 2.12 2.12-1.42 1.42zm12.02 12.02 1.42-1.42 2.12 2.12-1.42 1.42zM4.22 18.36l2.12-2.12 1.42 1.42-2.12 2.12zM16.24 6.34l2.12-2.12 1.42 1.42-2.12 2.12z" };
+const isDark = () => document.documentElement.dataset.theme === "dark";
+const themeIcon = () => { const p = $("#themePath"); if (p) p.setAttribute("d", isDark() ? THEME_ICON.sun : THEME_ICON.moon); };
+themeIcon();
 $("#themeBtn").addEventListener("click", () => {
-  const dark = getComputedStyle(document.documentElement).colorScheme.includes("dark");
-  const t = dark ? "light" : "dark"; document.documentElement.dataset.theme = t; ls.set("theme", t); try { localStorage.setItem("theme", t); } catch (e) {}
+  const t = isDark() ? "light" : "dark"; document.documentElement.dataset.theme = t; ls.set("theme", t);
+  themeIcon();
 });
 
 /* ---------- router ---------- */
@@ -93,11 +110,29 @@ function go(path, replace = false) {
   if (replace) history.replaceState({}, "", path); else history.pushState({}, "", path);
   route();
 }
+/* A click on a link to another video starts its sound inside the click (iOS gesture rule), then navigates; the watch
+   page picks up the playing sound (handoff, see below). Everything else is a plain in-app navigation. */
+const VLINK = /^\/v\/([A-Za-z0-9_-]{11})(?:\?(.*))?$/;
 document.addEventListener("click", (e) => {
   const a = e.target.closest("a[data-link]");
-  if (a && !e.metaKey && !e.ctrlKey && !e.shiftKey && a.origin === location.origin) { e.preventDefault(); setMenu(false); go(a.getAttribute("href")); }
+  if (!a || e.metaKey || e.ctrlKey || e.shiftKey || a.origin !== location.origin || e.defaultPrevented) return;
+  e.preventDefault(); setMenu(false);
+  const href = a.getAttribute("href"), m = href.match(VLINK);
+  if (m && canHandoff(m[1], a)) {
+    const vi = vinfoOf(a, m[1]), t = Number(new URLSearchParams(m[2] || "").get("t")) || 0;
+    handoff(vi, t || vi.pos || 0, { href });
+    return;
+  }
+  go(href);
 });
-window.addEventListener("popstate", route);
+history.scrollRestoration = "manual";
+let navPop = false;
+window.addEventListener("popstate", () => {
+  /* a change of the #hash only (a bottom sheet's history entry): never re-render the page; a sheet whose entry is
+     gone (the back gesture) closes */
+  if (location.pathname + location.search === lastPathKey) { if (location.hash !== "#sheet") closeSheet(false); return; }
+  navPop = true; route();
+});
 const YT_LINK = /(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|live\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/;
 $("#searchForm").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -107,21 +142,28 @@ $("#searchForm").addEventListener("submit", (e) => {
   go(m ? `/v/${m[1]}` : `/search?q=${encodeURIComponent(q)}`);
 });
 
-let cleanup = null;
+let cleanup = null, navSeq = 0, lastPathKey = null;
+const pathVid = () => (location.pathname.match(/^\/v\/([A-Za-z0-9_-]{11})/) || [])[1] || null;
 async function route() {
+  const my = ++navSeq, pop = navPop; navPop = false;
   if (cleanup) { try { cleanup(); } catch (e) {} cleanup = null; }
-  closePop();
+  closePop(); closeSheet(true);
   if (ALIAS[location.pathname]) history.replaceState({}, "", ALIAS[location.pathname] + location.search + location.hash);
+  if (location.hash === "#sheet") history.replaceState({}, "", location.pathname + location.search);  // a stale sheet entry
+  lastPathKey = location.pathname + location.search;
   const p = location.pathname, qs = new URLSearchParams(location.search);
   const nav = p === "/" ? "home" : p === "/showcase" ? "showcase" : p === "/subscriptions" ? "subs" : p === "/algorithm" ? "algo" : p === "/library" ? (qs.get("t") === "liked" ? "liked" : qs.get("t") === "hidden" ? "" : "later") : p === "/history" ? "history" : p === "/topics" ? "cats" : p === "/about" ? "about" : "";
   $$("#side a").forEach((a) => a.classList.toggle("on", a.dataset.nav === nav));
   document.body.classList.toggle("watching", p.startsWith("/v/"));
+  document.documentElement.classList.toggle("watch-phone", p.startsWith("/v/"));
+  if (!p.startsWith("/v/")) document.body.classList.remove("theatre-on", "audio-cover");
+  P.miniVis();
   document.title = TITLE;
-  window.scrollTo(0, 0);
+  if (!(pop && p === "/")) window.scrollTo(0, 0);  // the feed puts back its own scroll position on Back
   try {
-    if (p === "/") await pageFeed(qs.get("area"), qs.get("mode"));
+    if (p === "/") await pageFeed(qs.get("area"), qs.get("mode"), pop);
     else if (p === "/showcase") await pageShowcase();
-    else if (p.startsWith("/v/")) await pageWatch(p.slice(3), Number(qs.get("t")) || null);
+    else if (p.startsWith("/v/")) await pageWatch(p.slice(3), qs.has("t") ? Number(qs.get("t")) || 0 : null, my);
     else if (p.startsWith("/c/")) await pageChannel(decodeURIComponent(p.slice(3)), qs.get("sort") || "latest");
     else if (p === "/search") await pageSearch(qs.get("q") || "");
     else if (p === "/subscriptions") await pageSubs();
@@ -132,7 +174,7 @@ async function route() {
     else if (p === "/about") await pageAbout();
     else main.innerHTML = `<div class="empty">Page not found. <a href="/" data-link>Back to the feed</a></div>`;
   } catch (e) {
-    main.innerHTML = `<div class="empty">Something went wrong: ${esc(e.message)}</div>`;
+    if (my === navSeq) main.innerHTML = `<div class="empty">Something went wrong: ${esc(e.message)}</div>`;
   }
 }
 
@@ -147,10 +189,16 @@ function metaLine(it) {
 }
 const chanHref = (it) => it.channel_id ? `/c/${it.channel_id}` : it.channel ? `/c/name:${encodeURIComponent(it.channel)}` : "";
 const chanLink = (it, cls = "chan") => it.channel ? `<a class="${cls}" href="${chanHref(it)}" data-link>${esc(it.channel)}</a>` : "";
+const posOf = (it) => { const d = it.dur || it.duration, p = it.pos; return p > 0 && d && p < 0.95 * d ? Math.floor(p) : 0; };
+const npOf = (it) => (it.live_status === "is_live" || it.live_status === "is_upcoming" || (it.availability && !/^(public|unlisted)$/.test(it.availability))) ? ` data-np="1"` : "";
+const vattrs = (it) => {
+  posCache.set(it.vid, { title: it.title, channel: it.channel, duration: it.duration || it.dur || null, pos: posOf(it) });
+  return `data-vid="${it.vid}" data-title="${esc(it.title || "")}" data-channel="${esc(it.channel || "")}" data-dur="${it.duration || it.dur || ""}" data-pos="${posOf(it)}"${npOf(it)}`;
+};
 function cardHTML(it, o = {}) {
   const prog = it.pos && it.dur ? `<span class="prog"><i style="width:${Math.min(100, (100 * it.pos) / it.dur)}%"></i></span>` : "";
   const why = [it.pool_name, it.why].filter(Boolean).join(": ");
-  return `<article class="card" data-vid="${it.vid}" data-title="${esc(it.title)}" data-channel="${esc(it.channel || "")}" data-dur="${it.duration || ""}" data-later="${it.later ? 1 : 0}"${it.pool ? ` data-pool="${esc(it.pool)}"` : ""}>
+  return `<article class="card" ${vattrs(it)} data-later="${it.later ? 1 : 0}"${it.pool ? ` data-pool="${esc(it.pool)}"` : ""}>
     <a class="thumb" href="/v/${it.vid}" data-link>${thumb(it.vid)}${o.num ? `<span class="num">${o.num}</span>` : ""}${it.duration ? `<span class="dur">${fmtDur(it.duration)}</span>` : ""}${prog}</a>
     <div class="info">
       <div><a class="title" href="/v/${it.vid}" data-link title="${esc(it.title)}">${esc(it.title)}</a>
@@ -230,7 +278,9 @@ const P = {
   // NOTE: on iOS play() must be called inside the user's tap, with no await in between.
   play(v, start = 0, queue = null, auto = false) {
     this.flush();
-    this.cur = v; this.auto = auto; this.played = 0; this.playedHidden = 0; this.lastT = null; this.lastW = null;
+    if (this.cur && this.cur.vid !== v.vid) this._lastPos = null;
+    this.cur = v; this.auto = auto;
+    this.hist = (this.hist || []).filter((h) => h.vid !== v.vid).concat([{ vid: v.vid, title: v.title, channel: v.channel, duration: v.duration }]).slice(-50); this.played = 0; this.playedHidden = 0; this.lastT = null; this.lastW = null;
     this.wantPlay = true; this._errN = 0; this._pre = false; this._started = false;
     this.session = Math.random().toString(36).slice(2);
     if (queue) this.queue = queue.filter((q) => q.vid !== v.vid);
@@ -239,7 +289,8 @@ const P = {
     a.muted = false; a.playbackRate = ls.get("rate", 1);
     this._start = start;
     const pr = a.play();
-    if (pr) pr.catch((e) => { if (e.name !== "AbortError") toast("Couldn't start audio: " + e.message); });
+    const quiet = this.quietOnce; this.quietOnce = false;
+    if (pr) pr.catch((e) => { if (e.name !== "AbortError" && !quiet) toast("Couldn't start audio: " + e.message); });
     this.ui(); this.meta();
     if (!queue && !this.queue.length) this.fill();
     document.dispatchEvent(new CustomEvent("audiochange"));
@@ -247,12 +298,20 @@ const P = {
   },
   async fill() {  // up next: the video's related videos
     if (!this.cur) return;
-    try { const d = await api(`/api/video/${this.cur.vid}`); if (!this.queue.length) this.queue = d.related.map((r) => ({ vid: r.vid, title: r.title, channel: r.channel, duration: r.duration })); } catch (e) {}
+    try { const d = await api(`/api/video/${this.cur.vid}`); if (!this.queue.length) this.queue = upNext(d.related.map((r) => ({ vid: r.vid, title: r.title, channel: r.channel, duration: r.duration }))); } catch (e) {}
   },
-  next() {
+  next(auto = false) {
     const n = this.queue.shift();
     if (!n) { toast("Nothing up next"); return; }
-    this.play(n, 0, null);
+    return this.play(n, 0, null, auto === true);
+  },
+  /* the mini shows while a sound plays outside its own watch page (route-based, so no flash during a handoff) */
+  miniVis() {
+    const c = this.cur, b = document.body;
+    const own = !!c && (this._handoff === c.vid || (b.classList.contains("watching") && pathVid() === c.vid && !b.classList.contains("audio-cover")));
+    const m = $("#mini"), hide = !c || own;
+    if (m.hidden !== hide) m.hidden = hide;
+    b.classList.toggle("mini-on", !hide);
   },
   // a pause the user asked for (buttons, lock screen, the video's own controls); any other pause is the system's
   pause() { this.wantPlay = false; this.pauseAsked = Date.now(); this.a.pause(); },
@@ -264,7 +323,7 @@ const P = {
     a.playbackRate = ls.get("rate", 1);
     if (this.wantPlay) a.play().catch(() => {});
   },
-  stop() { this.flush(); this.wantPlay = false; this.pauseAsked = Date.now(); this.a.pause(); this.a.removeAttribute("src"); this.a.load(); this.cur = null; $("#mini").hidden = true; document.body.classList.remove("mini-on"); if ("mediaSession" in navigator) navigator.mediaSession.metadata = null; document.dispatchEvent(new CustomEvent("audiochange")); },
+  stop() { this.flush(); this.wantPlay = false; this.pauseAsked = Date.now(); this.a.pause(); this.a.removeAttribute("src"); this.a.load(); this.cur = null; this._handoff = null; this.miniVis(); if ("mediaSession" in navigator) navigator.mediaSession.metadata = null; document.dispatchEvent(new CustomEvent("audiochange")); },
   playing() { return !!this.cur && !this.a.paused; },
   seek(t) {  // some engines seek to the wrong place (end of file) in fragmented MP4: verified on 'seeked' and retried
     const d = this.a.duration; t = Math.max(0, isFinite(d) && d ? Math.min(t, d - 0.5) : t);
@@ -272,7 +331,7 @@ const P = {
   },
   ui() {
     const v = this.cur; if (!v) return;
-    $("#mini").hidden = false; document.body.classList.add("mini-on");
+    this.miniVis();
     $("#miniThumb").style.backgroundImage = `url(${thumbUrl(v.vid)})`;
     $("#miniThumb").href = $("#miniTitle").href = `/v/${v.vid}`;
     $("#miniTitle").textContent = v.title || v.vid;
@@ -282,8 +341,9 @@ const P = {
   tick() {
     const a = this.a, v = this.cur; if (!v) return;
     const d = a.duration && isFinite(a.duration) ? a.duration : v.duration;
-    $("#miniSub").textContent = `${fmtDur(a.currentTime)}${d ? " / " + fmtDur(d) : ""} · ${v.channel || ""}`;
-    if (d && !this._drag) $("#miniSeek").value = Math.round((1000 * a.currentTime) / d);
+    $("#miniSub").textContent = `${v.channel ? v.channel + " · " : ""}${fmtDur(a.currentTime)}${d ? " / " + fmtDur(d) : ""}`;
+    if (d && !this._drag) { const sk = $("#miniSeek"); sk.value = Math.round((1000 * a.currentTime) / d); sk.style.setProperty("--p", (sk.value / 10) + "%"); }
+    $("#mini").classList.toggle("paused", a.paused);
     $("#miniPlayPath").setAttribute("d", a.paused ? "M8 5v14l11-7z" : "M6 19h4V5H6v14zm8-14v14h4V5h-4z");
   },
   meta() {
@@ -313,6 +373,11 @@ const P = {
   flush(beacon = false) {  // write to watch history
     if (!this.cur || !this.session) return;
     this.account();
+    const pos = this.a.currentTime || this._start || 0;
+    // nothing new since the last write of this session: send nothing (a handoff never writes a 0-second row)
+    if (this.played === 0 && this.playedHidden === 0 && this._lastPos != null && this._lastSession === this.session && Math.abs(pos - this._lastPos) < 1) return;
+    if (this.played === 0 && this.playedHidden === 0 && this._lastPos == null && !this._started && pos < 1) return;
+    this._lastPos = pos; this._lastSession = this.session;
     const body = JSON.stringify({ pos: this.a.currentTime || this._start || 0, dur: (isFinite(this.a.duration) && this.a.duration) || this.cur.duration || null, delta: Math.round(this.played * 10) / 10, hidden: Math.round(this.playedHidden * 10) / 10, mode: this.withVideo === this.cur.vid ? "video" : "audio", session: this.session });
     this.played = 0; this.playedHidden = 0; this.lastSent = Date.now();
     sendProgress(this.cur.vid, body, beacon);
@@ -345,7 +410,12 @@ function sendProgress(vid, body, beacon) {
       P._pre = true; fetch(`/api/audio/${n.vid}.${P.fmt()}`, { headers: { Range: "bytes=0-1" } }).then((r) => r.body && r.body.cancel()).catch(() => {});
     }
   });
-  a.addEventListener("playing", () => { if (P.cur) P._started = true; });
+  a.addEventListener("playing", () => {
+    if (!P.cur) return;
+    P._started = true; P.everPlayed = true;
+    if (P._clickStart && P._clickStart.vid === P.cur.vid) { P._clickStart = null; }
+    if (P._handoff === P.cur.vid) { P._handoff = null; P.miniVis(); }
+  });
   a.addEventListener("loadedmetadata", () => { if (P._start > 1 && Math.abs(a.currentTime - P._start) > 3) P.seek(P._start); P.pos(); P.tick(); });
   a.addEventListener("seeked", () => {
     if (P._seekT == null || Date.now() - P._seekAt > 20000) return;
@@ -371,7 +441,8 @@ function sendProgress(vid, body, beacon) {
     if (!P.cur || !a.error) return;
     const t = a.currentTime || P._start || 0;
     if ((P._errN = (P._errN || 0) + 1) <= 3) { P._errT = t; setTimeout(() => { if (P.cur && a.error) P.reload(t); }, 1000 * P._errN); return; }
-    toast("Audio stream error (" + a.error.code + "). Try again.");
+    document.dispatchEvent(new CustomEvent("ht:audioerr", { detail: { code: a.error.code, message: a.error.message || "" } }));
+    if (!(document.body.classList.contains("watching") && pathVid() === P.cur.vid)) toast("Audio stream error (" + a.error.code + "). Try again.");
   });
   // a stream that stopped delivering (e.g. a request that died while the phone was locked): fresh request, same spot
   setInterval(() => {
@@ -380,9 +451,10 @@ function sendProgress(vid, body, beacon) {
     if (Date.now() - P._stallAt > 20000 && a.readyState < 3) { htMedia("stall-reload", a); P._stallAt = 0; P.reload(a.currentTime); }
   }, 5000);
   $("#miniPlay").onclick = () => { if (!P.cur) return; a.paused ? P.resume() : P.pause(); };
-  $("#miniBack").onclick = () => P.seek(a.currentTime - 15);
-  $("#miniFwd").onclick = () => P.seek(a.currentTime + 30);
+  $("#miniBack").onclick = () => P.seek(a.currentTime - 10);
+  $("#miniFwd").onclick = () => P.seek(a.currentTime + 10);
   $("#miniNext").onclick = () => P.next();
+  document.addEventListener("audiochange", () => P.miniVis());
   $("#miniClose").onclick = () => P.stop();
   $("#miniRate").onclick = () => { const r = ls.get("rate", 1); const n = P.rates[(P.rates.indexOf(r) + 1) % P.rates.length]; ls.set("rate", n); a.playbackRate = n; P.ui(); };
   const sk = $("#miniSeek");
@@ -391,8 +463,8 @@ function sendProgress(vid, body, beacon) {
   if ("mediaSession" in navigator) {
     const ms = navigator.mediaSession, h = (k, f) => { try { ms.setActionHandler(k, f); } catch (e) {} };
     h("play", () => P.resume()); h("pause", () => P.pause());
-    h("seekbackward", (d) => P.seek(a.currentTime - ((d && d.seekOffset) || 15)));
-    h("seekforward", (d) => P.seek(a.currentTime + ((d && d.seekOffset) || 30)));
+    h("seekbackward", (d) => P.seek(a.currentTime - ((d && d.seekOffset) || 10)));
+    h("seekforward", (d) => P.seek(a.currentTime + ((d && d.seekOffset) || 10)));
     h("seekto", (d) => { P.seek(d.seekTime); P.pos(); });
     h("nexttrack", () => P.next());
     h("previoustrack", () => P.seek(0));
@@ -407,6 +479,77 @@ function sendProgress(vid, body, beacon) {
   const unlock = () => { P.unlock(); document.removeEventListener("touchend", unlock, true); document.removeEventListener("click", unlock, true); };
   document.addEventListener("touchend", unlock, true); document.addEventListener("click", unlock, true);
 })();
+
+/* ---------- handoff: start a video's sound inside the click, then show its page ---------- */
+const posCache = new Map();  // vid -> {title, channel, duration, pos} from every rendered card, for Back/Forward starts
+const upNext = (q) => { const seen = new Set((P.hist || []).map((h) => h.vid)); return (q || []).filter((x) => !seen.has(x.vid)); };
+function vinfoOf(a, vid) {
+  const el = a.closest("[data-vid]") || a;
+  const d = el.dataset || {}, c = posCache.get(vid) || {};
+  return { vid, title: d.title || a.dataset.title || c.title || "", channel: d.channel || c.channel || "",
+    duration: Number(d.dur) || c.duration || null, pos: Number(d.pos) || 0 };
+}
+function canHandoff(vid, a) {
+  if (!ytBlocked) return false;
+  const el = a.closest("[data-vid]") || a;
+  if (el.dataset.np === "1" || a.dataset.np === "1") return false;
+  return !(P.cur && P.cur.vid === vid);
+}
+function handoff(vi, start, o = {}) {
+  if (cleanup) { try { cleanup(); } catch (e) {} cleanup = null; }
+  P._handoff = vi.vid;
+  P.withVideo = vi.vid;
+  P.quietOnce = true;
+  const pr = o.viaNext ? P.next(o.auto) : P.play({ vid: vi.vid, title: vi.title, channel: vi.channel, duration: vi.duration }, start || 0, []);
+  if (!P.cur) { P._handoff = null; return; }
+  P._clickStart = { vid: P.cur.vid, rejected: false, start: start || 0 };
+  const cs = P._clickStart;
+  if (pr) pr.catch(() => { if (P._clickStart === cs) { cs.rejected = true; if (P._handoff === cs.vid) P._handoff = null; document.dispatchEvent(new CustomEvent("ht:startfail")); } });
+  go(o.href || `/v/${P.cur.vid}`);
+}
+
+// the autoplay switch (player bar or Up next header): one delegated listener remembers it
+document.addEventListener("change", (e) => { if (e.target && e.target.id === "autonext") ls.set("autonext", e.target.checked); });
+
+/* ---------- bottom sheets (phone / touch): description, comments ---------- */
+let sheetEl = null;
+function sheetTop() {
+  const pl = $("#player");
+  document.documentElement.style.setProperty("--sheet-top", (pl && isPhoneW() ? Math.max(0, Math.round(pl.getBoundingClientRect().bottom)) : 0) + "px");
+}
+const isPhoneW = () => matchMedia("(max-width: 640px)").matches;
+const sheetMode = () => matchMedia("(pointer: coarse), (max-width: 640px)").matches;
+function sheet(title, node, onClose) {
+  closeSheet(true);
+  sheetTop();
+  const scrim = document.createElement("div"); scrim.className = "sheet-scrim";
+  const el = document.createElement("div"); el.className = "sheet"; el.setAttribute("role", "dialog"); el.setAttribute("aria-label", title);
+  el.innerHTML = `<div class="sheet-hd"><b>${esc(title)}</b><button class="ib sheet-x" aria-label="Close">${I.close}</button></div><div class="sheet-bd"></div>`;
+  el.querySelector(".sheet-bd").appendChild(node);
+  document.body.append(scrim, el);
+  document.documentElement.classList.add("sheet-open");
+  sheetEl = { el, scrim, onClose };
+  const close = () => closeSheet(false, true);
+  scrim.addEventListener("click", close);
+  el.querySelector(".sheet-x").addEventListener("click", close);
+  let y0 = null; const hd = el.querySelector(".sheet-hd");
+  hd.addEventListener("touchstart", (e) => { y0 = e.touches[0].clientY; }, { passive: true });
+  hd.addEventListener("touchend", (e) => { if (y0 != null && e.changedTouches[0].clientY - y0 > 80) close(); y0 = null; });
+  if (location.hash !== "#sheet") location.hash = "sheet";
+  return el;
+}
+/* fromRoute: the page is going away (no history step). byUser: X/scrim/Escape: step back over the #sheet entry. */
+function closeSheet(fromRoute, byUser) {
+  if (!sheetEl) return;
+  const s = sheetEl; sheetEl = null;
+  try { if (s.onClose) s.onClose(); } catch (e) {}
+  s.el.remove(); s.scrim.remove();
+  document.documentElement.classList.remove("sheet-open");
+  if (byUser && location.hash === "#sheet") history.back();
+}
+window.addEventListener("hashchange", () => { if (location.hash !== "#sheet") closeSheet(false); });
+window.addEventListener("resize", () => { if (sheetEl) sheetTop(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && sheetEl) closeSheet(false, true); });
 
 /* ---------- YouTube IFrame API ---------- */
 let ytReady = null;
@@ -477,9 +620,14 @@ const welcomeHTML = () => `<section class="welcome" id="welcome">
     <a class="step" href="/showcase" data-link><span class="ic">${I.star}</span><span><b>Open your showcase</b><span>Series and surprising picks your curator agent chose for you.</span></span></a>
   </div>
 </section>`;
-async function pageFeed(area, mode) {
+/* Back to the feed puts back the same cards at the same scroll position (no refetch), within the seed's 10 minutes */
+let feedCache = null;
+async function pageFeed(area, mode, pop) {
   state.area = area || null;
   state.mode = mode === "explore" ? "explore" : null;
+  const fc = feedCache;
+  const restore = pop && fc && fc.key === location.href && Date.now() - fc.at < 10 * 60e3;
+  if (restore) { state.seed = fc.seed; state.seedAt = fc.seedAt; }
   // a new feed session (seed) when coming back after a while: the server skips cards it already showed
   if (!state.seedAt || Date.now() - state.seedAt > 10 * 60e3) { state.seed = String(Math.floor(Math.random() * 1e6)); state.seedAt = Date.now(); }
   if (!state.areas) state.areas = await api("/api/areas").catch(() => []);
@@ -503,6 +651,21 @@ async function pageFeed(area, mode) {
   $("#xbtn").onclick = () => { const q = new URLSearchParams(); if (state.area) q.set("area", state.area); if (!state.mode) q.set("mode", "explore"); go(q.toString() ? `/?${q}` : "/"); };
   bindCards($("#grid"));
   let page = 0, loading = false;
+  if (restore) {
+    const g = $("#grid"); g.innerHTML = fc.html; page = fc.page; $("#more").hidden = !fc.more;
+    const h = P.hist && P.hist[P.hist.length - 1], card = h && g.querySelector(`.card[data-vid="${h.vid}"]`);
+    if (card && P.cur && P.cur.vid === h.vid) {
+      const d = (isFinite(P.a.duration) && P.a.duration) || Number(card.dataset.dur) || 0, t = P.a.currentTime || 0;
+      if (d && t > 0) {
+        let bar = card.querySelector(".prog i");
+        if (!bar) { card.querySelector("a.thumb").insertAdjacentHTML("beforeend", `<span class="prog"><i></i></span>`); bar = card.querySelector(".prog i"); }
+        bar.style.width = Math.min(100, (100 * t) / d) + "%"; card.dataset.pos = t < 0.95 * d ? Math.floor(t) : 0;
+      }
+    }
+    requestAnimationFrame(() => window.scrollTo(0, fc.y));
+  }
+  const fkey = location.href;
+  const save = () => { const g = $("#grid"); if (g) feedCache = { key: fkey, html: g.innerHTML, page, more: !$("#more").hidden, seed: state.seed, seedAt: state.seedAt, y: window.scrollY, at: Date.now() }; };
   const load = async () => {
     if (loading) return; loading = true;
     const d = await api(`/api/feed?page=${page}&seed=${state.seed}${state.area ? `&area=${state.area}` : ""}${state.mode ? "&mode=explore" : ""}`);
@@ -511,11 +674,12 @@ async function pageFeed(area, mode) {
     g.insertAdjacentHTML("beforeend", d.items.map((it) => cardHTML(it)).join("") || (page === 0 ? `<div class="empty">No videos left with this filter.</div>` : ""));
     $("#more").hidden = !d.more; page++; loading = false;
   };
-  await load();
+  if (!restore) await load();
+  if (!$("#more")) return;
   $("#more").onclick = load;
   const io = new IntersectionObserver((en) => { if (en[0].isIntersecting && !$("#more").hidden) load(); }, { rootMargin: "800px" });
   io.observe($("#more"));
-  cleanup = () => io.disconnect();
+  cleanup = () => { io.disconnect(); save(); };
 }
 
 /* ---------- showcase: shelves curated by the personal curator agent ---------- */
@@ -726,16 +890,32 @@ function chatBox({ kind, vid, title, intro, suggestions, onChange, messages }) {
   const el = document.createElement("section");
   el.className = "chat";
   el.innerHTML = `<div class="hd"><b>${esc(title)}</b><button class="btn small" data-new title="New conversation">New</button></div>
+    <button type="button" class="pill small earlier" hidden></button>
     <div class="msgs" aria-live="polite"></div>
     <div class="sugg">${(suggestions || []).map((s) => `<button type="button">${esc(s)}</button>`).join("")}</div>
     <form><textarea rows="1" placeholder="Ask or tell…" aria-label="Message"></textarea><button class="btn primary" type="submit">Send</button></form>`;
   const box = $(".msgs", el), ta = $("textarea", el), form = $("form", el);
   const add = (role, html, cls = "") => { const d = document.createElement("div"); d.className = `msg ${role} ${cls}`; d.innerHTML = html; box.appendChild(d); box.scrollTop = box.scrollHeight; return d; };
   const addChange = (ch) => { if (!ch || !ch.length) return; const d = document.createElement("div"); d.className = "change"; d.innerHTML = `<b>Algorithm updated:</b> ${ch.map(esc).join(" · ")} · <a href="/" data-link>see the feed</a>`; box.appendChild(d); box.scrollTop = box.scrollHeight; };
+  /* A flat chat (watch page) has no inner scroll: while an answer streams in, the window follows its end until the
+     user scrolls by themselves. */
+  let follow = false;
+  const stopFollow = () => { follow = false; };
+  for (const k of ["wheel", "touchmove", "keydown"]) window.addEventListener(k, (e) => { if (k !== "keydown" || !el.contains(e.target)) stopFollow(); }, { passive: true });
+  const keepInView = (node) => {
+    if (!follow || !el.classList.contains("flat") || !document.body.contains(node)) return;
+    const vv = window.visualViewport, bottom = vv ? vv.offsetTop + vv.height : innerHeight;
+    const d = node.getBoundingClientRect().bottom - (bottom - 24);
+    if (d > 0) window.scrollBy(0, d);
+  };
+  const LAST = 30;
   const render = (msgs) => {
     box.innerHTML = "";
     if (!msgs.length && intro) add("assistant", md(intro));
-    for (const m of msgs) { add(m.role, m.role === "user" ? esc(m.content) : md(m.content)); if (m.meta) addChange(m.meta.profile_changes); }
+    const older = msgs.length > LAST ? msgs.slice(0, msgs.length - LAST) : [];
+    const eb = $(".earlier", el); eb.hidden = !older.length; eb.textContent = `Show earlier (${older.length})`;
+    eb.onclick = () => { eb.hidden = true; const first = box.firstChild; for (const m of older) { const d = document.createElement("div"); d.className = `msg ${m.role}`; d.innerHTML = m.role === "user" ? esc(m.content) : md(m.content); box.insertBefore(d, first); } };
+    for (const m of msgs.slice(-LAST)) { add(m.role, m.role === "user" ? esc(m.content) : md(m.content)); if (m.meta) addChange(m.meta.profile_changes); }
     $(".sugg", el).hidden = msgs.length > 0;
   };
   render(messages || []);
@@ -743,7 +923,7 @@ function chatBox({ kind, vid, title, intro, suggestions, onChange, messages }) {
   const send = async (text) => {
     if (busy || !text.trim()) return;
     busy = true; $(".sugg", el).hidden = true;
-    add("user", esc(text)); ta.value = ""; ta.style.height = "";
+    add("user", esc(text)); ta.value = ""; ta.style.height = ""; follow = true;
     const a = add("assistant", `<span class="typing">thinking…</span>`);
     let full = "";
     try {
@@ -759,8 +939,8 @@ function chatBox({ kind, vid, title, intro, suggestions, onChange, messages }) {
           if (!line.startsWith("data: ")) continue;
           const ev = JSON.parse(line.slice(6));
           if (ev.t === "status") a.innerHTML = `<span class="typing">${esc(ev.x)}</span>`;
-          else if (ev.t === "delta") { full += ev.x; const vis = full.split("<profil>")[0]; a.innerHTML = md(vis) || `<span class="typing">writing…</span>`; box.scrollTop = box.scrollHeight; }
-          else if (ev.t === "done") { a.innerHTML = md(ev.x); addChange(ev.changes); if (ev.changes && onChange) onChange(ev.changes); }
+          else if (ev.t === "delta") { full += ev.x; const vis = full.split("<profil>")[0]; a.innerHTML = md(vis) || `<span class="typing">writing…</span>`; box.scrollTop = box.scrollHeight; keepInView(a); }
+          else if (ev.t === "done") { a.innerHTML = md(ev.x); addChange(ev.changes); keepInView(a); if (ev.changes && onChange) onChange(ev.changes); }
           else if (ev.t === "error") { a.innerHTML = `<span style="color:var(--bad)">${esc(ev.x)}</span>`; }
         }
       }
@@ -786,6 +966,7 @@ const PI = {
   pause: "M6.5 5h3.75v14H6.5zm7.25 0h3.75v14h-3.75z",
   replay: "M12 5V1L7 6l5 5V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z",
   next: "M5 18l8.5-6L5 6v12zm10.5-12v12H18V6h-2.5z",
+  prev: "M19 6v12l-8.5-6L19 6zM8.5 6v12H6V6h2.5z",
   volHi: "M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05A4.47 4.47 0 0 0 16.5 12zM14 3.23v2.06a7 7 0 0 1 0 13.42v2.06a9 9 0 0 0 0-17.54z",
   volLo: "M18.5 12A4.5 4.5 0 0 0 16 7.97v8.05A4.47 4.47 0 0 0 18.5 12zM5 9v6h4l5 5V4L9 9H5z",
   volOff: "M16.5 12A4.5 4.5 0 0 0 14 7.97v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.8 8.8 0 0 0 21 12a9 9 0 0 0-7-8.77v2.06A7 7 0 0 1 19 12zM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25A6.9 6.9 0 0 1 14 18.7v2.06a9 9 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4 9.91 6.09 12 8.18V4z",
@@ -816,7 +997,7 @@ function mountControls(o) {
   const chapters = (v.chapters || []).filter((c) => c && c.title != null).sort((a, b) => a.start - b.start);
   const btn = (cls, tip, icon, extra = "") => `<button type="button" class="cx-b ${cls}" aria-label="${tip}" data-tip="${tip}" ${extra}>${pIcon(icon)}</button>`;
   const ten = (k, lbl) => `<button type="button" class="cx-b cx-ten ${k}" aria-label="${lbl}">${pIcon(k === "cx-back" ? "back10" : "fwd10", `<text x="12" y="16.3" font-size="6.6" text-anchor="middle" font-weight="700" font-family="system-ui,sans-serif">10</text>`)}</button>`;
-  const autoBtn = `<button type="button" class="cx-b cx-auto" role="switch" aria-label="Autoplay" data-tip="Autoplay"><span class="cx-sw"><b>${pIcon("play")}</b></span></button>`;
+  const autoBtn = `<label class="cx-b cx-auto" data-tip="Autoplay"><input type="checkbox" id="autonext" role="switch" aria-label="Autoplay" ${ls.get("autonext", true) ? "checked" : ""}><span class="cx-sw"><b>${pIcon("play")}</b></span></label>`;
   const ccBtn = btn("cx-ccb", "Subtitles/closed captions (c)", "cc", 'aria-pressed="false"');
   const gearBtn = btn("cx-gear", "Settings", "gear", 'aria-haspopup="menu"');
   const fsBtn = btn("cx-fsb", "Full screen (f)", "fs");
@@ -831,10 +1012,11 @@ function mountControls(o) {
     <div class="cx-bezel"></div><div class="cx-spin"></div><div class="cx-note"></div>
     <div class="cx-grad-t"></div><div class="cx-grad"></div>
     <div class="cx-top"><div class="cx-title">${esc(v.title || "")}</div>${touch ? `<div class="cx-topr">${autoBtn}${ccBtn}${gearBtn}</div>` : ""}</div>
-    ${touch ? `<div class="cx-mid">${ten("cx-back", "Back 10 seconds")}<button type="button" class="cx-b cx-play cx-big" aria-label="Play">${pIcon("play")}</button>${ten("cx-fwd", "Forward 10 seconds")}</div>` : ""}
+    ${touch ? `<div class="cx-mid"><button type="button" class="cx-b cx-prev" aria-label="Previous video">${pIcon("prev")}</button><button type="button" class="cx-b cx-play cx-big" aria-label="Play">${pIcon("play")}</button><button type="button" class="cx-b cx-next cx-nextm" aria-label="Next video">${pIcon("next")}</button></div><div class="cx-hint" hidden>Double-tap left or right to skip 10 s</div>` : ""}
+    <div class="cx-picstall" hidden><i></i>Picture catching up</div><div class="cx-err" hidden></div>
     <div class="cx-bot">${touch ? "" : prog}
       <div class="cx-row">
-        ${touch ? `${timeEl}<span class="cx-sp"></span>${btn("cx-next", "Next", "next")}${fsBtn}`
+        ${touch ? `${timeEl}<span class="cx-sp"></span>${fsBtn}`
           : `${btn("cx-play", "Play (k)", "play")}${btn("cx-next", "Next (Shift+N)", "next")}
           <div class="cx-vol">${btn("cx-mute", "Mute (m)", "volHi")}<div class="cx-vs" role="slider" aria-label="Volume" aria-valuemin="0" aria-valuemax="100" tabindex="0"><div class="cx-vt"><i></i><b></b></div></div></div>
           ${timeEl}${chapters.length ? `<div class="cx-chap"><span class="cx-dot">•</span><span class="cx-cht"></span></div>` : ""}<span class="cx-sp"></span>
@@ -845,28 +1027,34 @@ function mountControls(o) {
   const menu = document.createElement("div");  // outside .cx (a size container): on phones it is a fixed bottom sheet
   menu.className = "cx-menu" + (touch ? " sheet" : ""); menu.hidden = true; menu.setAttribute("role", "menu");
   const scrim = document.createElement("div"); scrim.className = "cx-scrim"; scrim.hidden = true;
-  pl.append(menu, scrim);
+  // touch: a bottom sheet over everything (header, pseudo-fullscreen), so it lives in <body>; inside #player only
+  // while #player is the element-fullscreen element (only that subtree renders then)
+  const menuHome = () => (touch && (document.fullscreenElement || document.webkitFullscreenElement) !== pl ? document.body : pl);
+  const placeMenu = () => { const h = menuHome(); if (menu.parentNode !== h) h.append(scrim, menu); };
+  placeMenu();
   pl.classList.add("cx-on"); if (touch) pl.classList.add("cx-touch");
   vd.classList.add("owncc");
   const q = (s) => cx.querySelector(s), qa = (s) => [...cx.querySelectorAll(s)];
   const E = { hit: q(".cx-hit"), prog: q(".cx-prog"), played: q(".cx-played"), buf: q(".cx-buf"), hov: q(".cx-hov"), knob: q(".cx-knob"),
     ptip: q(".cx-ptip"), pch: q(".cx-pch"), ptm: q(".cx-ptm"), cur: q(".cx-cur"), dur: q(".cx-dur"), plays: qa(".cx-play"), next: qa(".cx-next"),
-    mute: q(".cx-mute"), vs: q(".cx-vs"), vol: q(".cx-vol"), ccb: qa(".cx-ccb"), gear: qa(".cx-gear"), auto: qa(".cx-auto"), fs: qa(".cx-fsb"),
+    mute: q(".cx-mute"), vs: q(".cx-vs"), vol: q(".cx-vol"), ccb: qa(".cx-ccb"), gear: qa(".cx-gear"), auto: qa(".cx-auto"), prev: q(".cx-prev"), hint: q(".cx-hint"), stall: q(".cx-picstall"), err: q(".cx-err"), fs: qa(".cx-fsb"),
     th: q(".cx-th"), pip: q(".cx-pip"), bezel: q(".cx-bezel"), note: q(".cx-note"), end: q(".cx-end"), subs: q(".cx-subs"), tip: q(".cx-tip"),
     chap: q(".cx-chap"), cht: q(".cx-cht"), bot: q(".cx-bot"), gaps: q(".cx-gaps") };
 
   /* ---- state ---- */
   const same = () => o.same(), hyb = () => o.hybrid() && o.same();
   const dur = () => { const d = same() ? P.a.duration : NaN; return isFinite(d) && d > 0 ? d : isFinite(vd.duration) && vd.duration > 0 ? vd.duration : v.duration || 0; };
-  const cur = () => (same() ? P.a.currentTime : vd.currentTime || o.resumeAt || 0);
+  let pendingT = o.resumeAt || 0;  // before play: where the tap will start (seek keys move it, nothing plays)
+  const cur = () => (same() ? P.a.currentTime : pendingT);
   const playing = () => hyb() && !P.a.paused;
   const ended = () => hyb() && P.a.ended;
+  let hintShown = !!ls.get("dtapHint", 0);
   let shownUntil = Date.now() + 3000, forced = false, over = false, scrub = null, menuPage = null, vdrag = false, fresh = 0, lastPtr = "mouse", raf = 0, endT = null;
 
   /* ---- actions: all on the sound; the picture follows (sync) ---- */
   const play = () => {
     hideEnd();
-    if (!hyb()) { o.start(same() ? P.a.currentTime : undefined); return; }
+    if (!hyb()) { o.start(same() ? P.a.currentTime : pendingT); return; }
     if (P.a.ended) P.seek(0);
     const pr = P.resume(); if (pr) pr.catch(() => {});
     o.sync();
@@ -876,7 +1064,7 @@ function mountControls(o) {
   const seekTo = (t, keepEnd) => {
     const d = dur(); t = Math.max(0, d ? Math.min(t, d - 0.25) : t);
     if (!keepEnd) hideEnd();
-    if (!hyb()) { o.start(t); return; }
+    if (!hyb()) { if (same()) { P.seek(t); o.ytSeek(t); } else pendingT = t; render(); return; }
     const wasEnded = P.a.ended;
     P.seek(t); o.ytSeek(t);
     if (wasEnded) { const pr = P.resume(); if (pr) pr.catch(() => {}); }
@@ -913,12 +1101,14 @@ function mountControls(o) {
     note(on ? "Captions on" : "Captions off");
   };
   const autoOn = () => ls.get("autonext", true);
-  const setAuto = (on) => {
-    const cb = $("#autonext");
-    if (cb) { cb.checked = on; cb.dispatchEvent(new Event("change", { bubbles: true })); } else ls.set("autonext", on);
-    renderAuto();
-  };
+
   const fsEl = () => document.fullscreenElement || document.webkitFullscreenElement;
+  const setPfs = (on) => {  // iPhone: the player fills the screen with CSS; our controls, our sound
+    if (pl.classList.contains("cx-pfs") === on) return;
+    pl.classList.toggle("cx-pfs", on); document.documentElement.classList.toggle("pfs", on);
+    document.dispatchEvent(new CustomEvent("ht:fs", { detail: { on } }));
+    renderFs(); show();
+  };
   const canFs = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled) && !!(pl.requestFullscreen || pl.webkitRequestFullscreen);
   const toggleFs = () => {
     if (fsEl()) { const x = document.exitFullscreen || document.webkitExitFullscreen; if (x) { const r = x.call(document); if (r && r.catch) r.catch(() => {}); } return; }
@@ -928,11 +1118,7 @@ function mountControls(o) {
       if (r && r.then) r.then(lock, () => {}); else lock();
       return;
     }
-    if (vd.webkitEnterFullscreen) {  // iPhone: only the video element itself can go fullscreen; the sound goes on from P
-      if (!hyb()) play();
-      vd.classList.remove("owncc");
-      try { vd.webkitEnterFullscreen(); } catch (e) { vd.classList.add("owncc"); }
-    }
+    setPfs(!pl.classList.contains("cx-pfs"));
   };
   const pipNow = () => document.pictureInPictureElement === vd || vd.webkitPresentationMode === "picture-in-picture";
   const togglePip = () => {
@@ -944,13 +1130,7 @@ function mountControls(o) {
     } catch (e) {}
   };
   const nextItem = () => (hyb() && P.queue.length ? P.queue[0] : o.queue[0]) || null;
-  const goNext = (auto) => {
-    hideEnd();
-    if (hyb() && P.queue.length) { P.next(auto === true); if (P.cur) go(`/v/${P.cur.vid}`); return; }
-    const n = o.queue[0]; if (!n) { toast("Nothing up next"); return; }
-    const pr = P.play(n, 0, o.queue.slice(1)); if (pr) pr.catch(() => {});
-    go(`/v/${n.vid}`);
-  };
+  const goNext = (auto) => { if (!nextItem()) { toast("Nothing up next"); return; } hideEnd(); o.next(auto === true); };
 
   /* ---- feedback: centre flash, note, controls visibility ---- */
   function bezel(k) {
@@ -959,12 +1139,12 @@ function mountControls(o) {
   }
   let noteT = null;
   function note(html) { E.note.innerHTML = html; E.note.classList.add("on"); clearTimeout(noteT); noteT = setTimeout(() => E.note.classList.remove("on"), 900); }
-  function show(ms) { forced = false; shownUntil = Date.now() + (ms || (touch ? 3000 : 2500)); render(); }
+  function show(ms) { forced = false; shownUntil = Date.now() + (ms || (touch ? 3000 : 2500)); render(); if (touch && hyb() && !hintShown) hint(); }
   function hideNow() { forced = true; render(); }
   const isHidden = () => !menuPage && !scrub && !vdrag && (forced || (playing() && !over && Date.now() > shownUntil));
 
   /* ---- render ---- */
-  let lastSec = -1, lastDur = -1, lastPlay = null, lastBuf = 0, bufSince = 0;
+  let lastSec = -1, lastDur = -1, lastPlay = null, lastBuf = 0, bufSince = 0, stallSince = 0, stallReload = false;
   function render() {
     const d = dur(), t = scrub ? scrub.t : cur(), p = playing(), hidden = isHidden();
     const f = d ? Math.max(0, Math.min(1, t / d)) : 0;
@@ -982,10 +1162,18 @@ function mountControls(o) {
       lastPlay = st;
       for (const b of E.plays) { b.innerHTML = pIcon(st); const l = st === "replay" ? "Replay" : st === "pause" ? "Pause (k)" : "Play (k)"; b.setAttribute("aria-label", l); b.dataset.tip = l; }
     }
+    if (E.prev) { const ok = !!o.prevItem(); E.prev.classList.toggle("dis", !ok); E.prev.setAttribute("aria-disabled", String(!ok)); }
+    // the picture fell behind the sound (slow video stream): a small pill, never blocking; reload after 20 s
+    const lag = hyb() && !scrub && !P.a.paused && document.visibilityState === "visible" && vd.readyState > 0 ? P.a.currentTime - vd.currentTime : 0;
+    const now = Date.now();
+    if (lag > 2) { if (!stallSince) stallSince = now; } else if (lag < 1) { stallSince = 0; stallReload = false; }
+    const stalled = !!stallSince && now - stallSince > 3000;
+    if (E.stall.hidden === stalled) E.stall.hidden = !stalled;
+    if (stallSince && now - stallSince > 20000 && !stallReload) { stallReload = true; try { vd.load(); o.ytSeek(P.a.currentTime); } catch (e) {} }
     // buffering: the sound waits, or the picture waits while the sound plays; shown after 350 ms so sync nudges don't flash it
-    const waiting = hyb() && !P.a.paused && !P.a.ended && (P.a.readyState < 3 || P.a.seeking || (!vd.paused && vd.readyState < 3 && document.visibilityState === "visible"));
+    const waiting = hyb() && !P.a.paused && !P.a.ended && (P.a.readyState < 3 || P.a.seeking) && !scrub;
     if (waiting) { if (!bufSince) bufSince = Date.now(); } else bufSince = 0;
-    pl.classList.toggle("cx-buffering", !!bufSince && Date.now() - bufSince > 350);
+    pl.classList.toggle("cx-buffering", !!bufSince && Date.now() - bufSince > 500);
     pl.classList.toggle("cx-idle", hidden);
     pl.classList.toggle("cx-paused", !p);
     document.body.classList.toggle("cx-live", hyb());  // the page's own player drives the sound: no mini player on top
@@ -1002,9 +1190,9 @@ function mountControls(o) {
   function renderCC() {
     for (const b of E.ccb) { b.setAttribute("aria-pressed", ccOn()); b.classList.toggle("off", !ccOk()); b.dataset.tip = ccOk() ? "Subtitles/closed captions (c)" : "Subtitles/closed captions unavailable"; }
   }
-  function renderAuto() { for (const b of E.auto) { const on = autoOn(); b.setAttribute("aria-checked", on); b.dataset.tip = `Autoplay is ${on ? "on" : "off"}`; b.querySelector("b").innerHTML = pIcon(on ? "play" : "pause"); } }
+  function renderAuto() { for (const b of E.auto) { const on = autoOn(), cb = b.querySelector("input"); if (cb && cb.checked !== on) cb.checked = on; b.classList.toggle("on", on); b.dataset.tip = `Autoplay is ${on ? "on" : "off"}`; b.querySelector("b").innerHTML = pIcon(on ? "play" : "pause"); } }
   function renderFs() {
-    const on = fsEl() === pl;
+    const on = fsEl() === pl || pl.classList.contains("cx-pfs");
     pl.classList.toggle("cx-fs", on);
     for (const b of E.fs) { b.innerHTML = pIcon(on ? "fsExit" : "fs"); const l = on ? "Exit full screen (f)" : "Full screen (f)"; b.setAttribute("aria-label", l); b.dataset.tip = l; }
   }
@@ -1097,7 +1285,7 @@ function mountControls(o) {
       for (const [val, name, on] of opts) rows.push(`<button type="button" class="cx-mi opt${on ? " on" : ""}" role="menuitemradio" aria-checked="${on}" data-${page}="${val}"><span class="ck">${on ? pIcon("check") : ""}</span><span>${name}</span></button>`);
     }
     menu.innerHTML = rows.join("");
-    menu.hidden = false; scrim.hidden = !touch;
+    placeMenu(); menu.hidden = false; scrim.hidden = !touch;
     for (const b of E.gear) b.classList.add("open");
     render();
   }
@@ -1136,12 +1324,11 @@ function mountControls(o) {
     else if (c.contains("cx-mute")) toggleMute();
     else if (c.contains("cx-ccb")) setCC(!ccOn());
     else if (c.contains("cx-gear")) menuPage ? closeMenu() : openMenu("main");
-    else if (c.contains("cx-auto")) setAuto(!autoOn());
     else if (c.contains("cx-fsb")) toggleFs();
     else if (c.contains("cx-th")) { o.theatre(); renderTh(); }
     else if (c.contains("cx-pip")) togglePip();
-    else if (c.contains("cx-back")) { seekBy(-10, 10); show(); }
-    else if (c.contains("cx-fwd")) { seekBy(10, 10); show(); }
+    else if (c.contains("cx-prev")) { if (o.prevItem()) o.prev(); }
+    else if (c.contains("cx-retry")) { E.err.hidden = true; pl.classList.remove("cx-error"); P._errN = 0; P.wantPlay = true; P.reload(P.a.currentTime || pendingT); }
     else if (c.contains("cx-replay")) { hideEnd(); seekTo(0); play(); }
     else if (c.contains("cx-cancel")) { stopCountdown(); showEnd(false); }
     else if (c.contains("cx-playnow")) goNext(false);
@@ -1263,7 +1450,7 @@ function mountControls(o) {
     if ((k === " " || k === "Enter") && tg && tg.closest && tg.closest("button, a, summary, [role=slider]") && !inPl) return;
     if (k === "Enter" && inPl) return;
     let done = true;
-    if (k === "Escape") { if (menuPage) closeMenu(); else done = false; }
+    if (k === "Escape") { if (menuPage) closeMenu(); else if (pl.classList.contains("cx-pfs")) setPfs(false); else done = false; }
     else if (k === "k" || k === "K" || k === " ") toggle(true);
     else if (k === "j" || k === "J") seekBy(-10, 10);
     else if (k === "l" || k === "L") seekBy(10, 10);
@@ -1272,10 +1459,11 @@ function mountControls(o) {
     else if ((k === "ArrowUp" || k === "ArrowDown") && (inPl || fsEl() === pl || inView())) { const x = Math.round((P.a.muted ? 0 : P.a.volume) * 100) + (k === "ArrowUp" ? 5 : -5); setVol(x / 100, false); note(`${pIcon(volIcon())}${Math.max(0, Math.min(100, x))}%`); }
     else if (k === "m" || k === "M") { toggleMute(); note(`${pIcon(volIcon())}${P.a.muted ? "Muted" : Math.round(P.a.volume * 100) + "%"}`); }
     else if (k === "f" || k === "F") toggleFs();
-    else if ((k === "t" || k === "T") && !touch) { o.theatre(); renderTh(); }
+    else if ((k === "t" || k === "T") && !touch && !matchMedia("(max-width: 1000px)").matches) { o.theatre(); renderTh(); }
     else if (k === "c" || k === "C") setCC(!ccOn());
     else if (k === "i" || k === "I") { if (E.pip) togglePip(); else done = false; }
     else if (k === "N" && e.shiftKey) goNext(false);
+    else if (k === "P" && e.shiftKey) { if (o.prevItem()) o.prev(); }
     else if (k === ">" || k === "<") { const r = ls.get("rate", 1), i = RATES.indexOf(r) < 0 ? 3 : RATES.indexOf(r); setRate(RATES[Math.max(0, Math.min(RATES.length - 1, i + (k === ">" ? 1 : -1)))]); }
     else if (/^[0-9]$/.test(k) && !e.shiftKey) seekTo((dur() * Number(k)) / 10);
     else if ((k === "," || k === ".") && !playing()) seekTo(cur() + (k === "." ? 1 / 30 : -1 / 30));
@@ -1297,6 +1485,21 @@ function mountControls(o) {
   const vol0 = ls.get("vol", null); if (typeof vol0 === "number" && vol0 > 0 && vol0 <= 1) P.a.volume = vol0;
   renderVol(); renderCC(); renderAuto(); renderFs(); renderTh(); drawGaps(); render();
   const onAuto = (e) => { if (e.target && e.target.id === "autonext") renderAuto(); };
+  /* sound stream failed after its retries: an in-player panel (the picture alone has no sound to fall back on) */
+  const onAErr = (e) => {
+    if (!same()) return;
+    const d = (e && e.detail) || {};
+    E.err.innerHTML = `<div><b>Couldn't play this video</b><span>${esc(d.message || `Stream error ${d.code || ""}`.trim())}</span><p><button type="button" class="cx-eb pri cx-retry">Try again</button><a class="cx-eb" href="https://www.youtube.com/watch?v=${v.vid}" target="_blank" rel="noopener">Open on YouTube</a></p></div>`;
+    E.err.hidden = false; pl.classList.add("cx-error");
+  };
+  document.addEventListener("ht:audioerr", onAErr);
+  const onVErr = () => { if (hyb() && !P.a.paused) note("Picture unavailable, sound continues"); };
+  vd.addEventListener("error", onVErr);
+  /* the locked phone / hidden tab cannot count down: go to the next item at once (the page follows on return) */
+  const onHide = () => { if (document.visibilityState === "hidden" && endT && autoOn() && nextItem() && ended()) { stopCountdown(); P.next(true); } };
+  document.addEventListener("visibilitychange", onHide);
+  /* one-time hint on phones: seeking is a double tap */
+  function hint() { if (hintShown || !E.hint) return; hintShown = true; ls.set("dtapHint", 1); E.hint.hidden = false; setTimeout(() => { E.hint.hidden = true; }, 4000); }
   document.addEventListener("change", onAuto);
 
   return {
@@ -1304,6 +1507,8 @@ function mountControls(o) {
     scrubbing: () => !!scrub, theatre: renderTh,
     destroy() {
       cancelAnimationFrame(raf); clearInterval(prevIv); document.body.classList.remove("cx-live"); endHold(); stopCountdown(); closeMenu();
+      setPfs(false); menu.remove(); scrim.remove();
+      document.removeEventListener("ht:audioerr", onAErr); document.removeEventListener("visibilitychange", onHide); vd.removeEventListener("error", onVErr);
       if (P.endHook) P.endHook = null;
       document.removeEventListener("keydown", onKey); document.removeEventListener("pointerdown", onDocDown, true);
       document.removeEventListener("fullscreenchange", onFs); document.removeEventListener("webkitfullscreenchange", onFs);
@@ -1315,112 +1520,129 @@ function mountControls(o) {
 }
 
 /* ---------- watch ---------- */
-const playerHTML = (vid, tap) => `<div class="player" id="player"><div id="ytp"></div>${tap ? `<button class="tapplay" id="tapPlay" style="background-image:url(${thumbUrl(vid)})" aria-label="Play"><span class="pc"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></span>${isPhone() ? `<span class="pt">Keeps playing with the screen off</span>` : ""}</button>` : ""}<div class="audio-cover" id="cover" hidden style="background-image:url(${thumbUrl(vid)})"><div><b>Playing in the background</b><span class="small">You can turn the screen off; the sound keeps going.</span><br><br><button class="btn" id="toVideo">${I.video}Switch to video</button></div></div><button class="theatre-btn" id="theatreBtn" aria-label="Theatre mode (t)" title="Theatre mode (t)"><svg viewBox="0 0 24 24"><path d="M2 6h20v12H2V6zm2 2v8h16V8H4z"/></svg></button><div class="hold2x" id="hold2x" hidden>2× <svg viewBox="0 0 24 24"><path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/></svg></div></div>`;
-async function pageWatch(vid, tParam) {
-  /* Proxy player: the play button needs nothing from the server, so it is on screen at once and works while
-     /api/video is slow or failing. A tap before the details arrive starts the sound in the tap (iOS rule); the rest
-     of the page joins it when they arrive, keeping this same player node. */
-  const early = ytBlocked && !(P.cur && P.cur.vid === vid);
-  let earlyTap = false;
-  main.innerHTML = early ? `<div class="watch${ls.get("theatre", false) ? " theatre" : ""}"><div class="wmain">${playerHTML(vid, true)}</div><div></div></div>` : `<div class="watch"><div><div class="player skel"></div></div><div></div></div>`;
-  if (early) $("#tapPlay").onclick = () => {
-    earlyTap = true; $("#tapPlay").remove();
-    const pr = P.play({ vid, title: vid }, tParam || 0, null); if (pr) pr.catch(() => {});
+const playIcon = `<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>`;
+/* o: { tap: poster with the play button, cs: click-start poster (sound already started, waiting for the picture),
+        np: unplayable poster, resume: 0..1 resume bar, iframe: YouTube iframe mode (floating theatre button) } */
+const playerHTML = (vid, o = {}) => `<div class="player" id="player" tabindex="-1"><div id="ytp"></div>${o.tap ? tapHTML(vid, o.resume) : ""}${o.cs ? `<div class="cx-poster" style="background-image:url(${thumbUrl(vid)})"><span class="cx-pspin"></span></div>` : ""}${o.np ? npHTML(vid) : ""}<div class="audio-cover" id="cover" hidden style="background-image:url(${thumbUrl(vid)})"><div><b>Playing in the background</b><span class="small">You can turn the screen off; the sound keeps going.</span><br><br><button class="btn" id="toVideo">${I.video}Switch to video</button></div></div>${o.iframe ? `<button class="theatre-btn" id="theatreBtn" aria-label="Theatre mode (t)" title="Theatre mode (t)"><svg viewBox="0 0 24 24"><path d="M2 6h20v12H2V6zm2 2v8h16V8H4z"/></svg></button>` : ""}<div class="hold2x" id="hold2x" hidden>2x <svg viewBox="0 0 24 24"><path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/></svg></div></div>`;
+const tapHTML = (vid, resume) => `<button class="tapplay" id="tapPlay" style="background-image:url(${thumbUrl(vid)})" aria-label="Play"><span class="pc">${playIcon}</span>${resume > 0 ? `<span class="rbar"><i style="width:${Math.min(100, resume * 100)}%"></i></span>` : ""}</button>`;
+const npHTML = (vid) => `<div class="np-poster" style="background-image:url(${thumbUrl(vid)})"><div><span class="np-msg">Can't play here</span><a class="np-yt" href="https://www.youtube.com/watch?v=${vid}" target="_blank" rel="noopener">Open on YouTube</a></div></div>`;
+const unplayable = (v) => !!v && (v.live_status === "is_live" || v.live_status === "is_upcoming" || (v.availability && !/^(public|unlisted)$/.test(v.availability)) || (v.age_limit || 0) >= 18);
+const AV_TINTS = 8;
+const avatarHTML = (v) => {
+  const name = v.channel || "?", letter = esc((name.match(/[\p{L}\p{N}]/u) || ["?"])[0].toUpperCase());
+  let h = 0; for (const ch of name) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  const ci = v.channel_info || {}, href = chanHref(v);
+  const inner = ci.avatar ? `<img alt="" src="${esc(yimg(ci.avatar))}" onerror="this.remove()">` : "";
+  return `<${href ? `a href="${href}" data-link` : "span"} class="wav av${h % AV_TINTS}" aria-label="${esc(name)}"><span>${letter}</span>${inner}</${href ? "a" : "span"}>`;
+};
+const fmtSubs = (n) => { if (n == null) return ""; const f = (x) => x.toLocaleString("en-US", { maximumFractionDigits: x < 10 ? 2 : x < 100 ? 1 : 0 }); return `${n >= 1e6 ? f(n / 1e6) + "M" : n >= 1e3 ? f(n / 1e3) + "K" : n} subscriber${n === 1 ? "" : "s"}`; };
+const shortAgo = (d) => { if (!d) return ""; const s = Date.now() / 1000 - Date.UTC(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6, 8)) / 1000; return s < 86400 ? "today" : s < 7 * 86400 ? `${Math.floor(s / 86400)}d ago` : s < 30 * 86400 ? `${Math.floor(s / (7 * 86400))}w ago` : s < 365 * 86400 ? `${Math.floor(s / (30 * 86400))}mo ago` : `${Math.floor(s / (365 * 86400))}y ago`; };
+const tagLink = (t) => `<a class="htag" href="/search?q=${encodeURIComponent("#" + t)}" data-link>#${esc(t)}</a>`;
+/* plain text -> HTML: escaped, URLs as links (shown without the scheme), m:ss / h:mm:ss as seek buttons, #tags as searches */
+function richText(text) {
+  const out = []; const re = /https?:\/\/[^\s<>"]+[^\s<>".,;:!?)\]]/g; let i = 0, m;
+  const plain = (x) => esc(x)
+    .replace(/(^|[\s(\[])((?:\d{1,2}:)?\d{1,2}:\d{2})(?=$|[\s)\].,;:!?-])/g, (_, a, t) => `${a}<button class="ts" data-t="${t}">${t}</button>`)
+    .replace(/(^|\s)#([\p{L}\p{N}_]{2,40})/gu, (_, a, t) => `${a}${tagLink(t)}`);
+  while ((m = re.exec(text))) {
+    out.push(plain(text.slice(i, m.index)));
+    const u = m[0], shown = u.replace(/^https?:\/\/(www\.)?/, "");
+    out.push(`<a href="${esc(u)}" target="_blank" rel="noopener nofollow">${esc(shown.length > 60 ? shown.slice(0, 59) + "…" : shown)}</a>`);
+    i = m.index + u.length;
+  }
+  out.push(plain(text.slice(i)));
+  return out.join("");
+}
+const initials = (n) => esc(((n || "?").match(/[\p{L}\p{N}]/gu) || ["?"]).slice(0, 2).join("").toUpperCase());
+const SKEL_BODY = `<div class="wskel"><i style="width:80%"></i><i style="width:50%"></i><div class="wskel-row"><b></b><i style="width:120px"></i><i style="width:100px;border-radius:18px"></i></div><i class="d"></i></div>`;
+const SKEL_SIDE = `<div class="upnext-hd">Up next</div>${Array.from({ length: 8 }, () => `<div class="rel skel-rel"><span class="thumb skel"></span><span><i></i><i></i></span></div>`).join("")}`;
+
+async function pageWatch(vid, tParam, my = navSeq) {
+  const alive = () => my === navSeq;
+  /* Back/Forward, a pasted URL, the history page: while this tab already plays something, the new video's sound starts
+     here, before the first await (still inside the user's gesture where there was one). */
+  if (ytBlocked && P.everPlayed && P.cur && P.cur.vid !== vid && P._handoff !== vid && !(P._clickStart && P._clickStart.vid === vid)) {
+    const c = posCache.get(vid) || {}, start = tParam != null ? tParam : c.pos || 0;
+    P._handoff = vid; P.withVideo = vid; P.quietOnce = true;
+    const pr = P.play({ vid, title: c.title || "", channel: c.channel || "", duration: c.duration || null }, start, []);
+    const cs = P._clickStart = { vid, rejected: false, start };
+    if (pr) pr.catch(() => { if (P._clickStart === cs) { cs.rejected = true; if (P._handoff === vid) P._handoff = null; P.miniVis(); document.dispatchEvent(new CustomEvent("ht:startfail")); } });
+    P.miniVis();
+  }
+  const sameAudio = () => !!P.cur && P.cur.vid === vid;
+  let cs = P._clickStart && P._clickStart.vid === vid && sameAudio() ? P._clickStart : null;
+  const csLive = () => cs && !cs.rejected;
+  const pc = posCache.get(vid) || {};
+  const early = ytBlocked;
+  const wide = matchMedia("(min-width: 1001px)");
+  const th0 = wide.matches && ls.get("theatre", false);
+  document.body.classList.toggle("theatre-on", th0);
+  // the page shell: the player first (it never moves), skeletons for the rest
+  main.innerHTML = `<div class="watch${th0 ? " theatre" : ""}"><div class="wmain">${early
+    ? playerHTML(vid, { tap: !sameAudio() && !csLive(), cs: csLive(), resume: pc.pos && pc.duration ? pc.pos / pc.duration : 0 })
+    : `<div class="player skel" id="player"></div>`}<div class="wbody">${SKEL_BODY}</div></div><aside class="wside">${SKEL_SIDE}</aside></div>`;
+  let earlyTap = false, pendingStart = tParam != null ? tParam : pc.pos || 0;
+  const earlyPlay = () => {  // a tap before the details came: the sound starts in the tap (iOS rule)
+    if (!alive()) return;
+    earlyTap = true; const tp = $("#tapPlay"); if (tp) tp.remove();
+    P.withVideo = vid;
+    const pr = P.play({ vid, title: pc.title || vid, channel: pc.channel || "", duration: pc.duration || null }, pendingStart, null); if (pr) pr.catch(() => {});
   };
-  const ytOk = loadYT().then(() => true, () => false);
-  const path = location.pathname;
-  let v;
-  for (let i = 0; ; i++) {
-    // a hung request never rejects: cap each try so the retry (and the error) can happen
-    const sig = window.AbortSignal && AbortSignal.timeout ? { signal: AbortSignal.timeout(12000) } : {};
-    try { v = await api(`/api/video/${encodeURIComponent(vid)}`, sig); break; } catch (e) {
-      if (location.pathname !== path) return;
-      if (i < 2 && !/not in the catalog|Couldn't load/.test(e.message)) { await new Promise((r) => setTimeout(r, 1500 * (i + 1))); continue; }
-      if (!early) throw e;
-      $(".wmain").insertAdjacentHTML("beforeend", `<div class="empty">Couldn't load the details: ${esc(e.message)}</div>`);
+  if (early && $("#tapPlay")) $("#tapPlay").onclick = earlyPlay;
+  const ytOk = early ? Promise.resolve(false) : loadYT().then(() => true, () => false);
+  let v = null, failMsg = null;
+  const fetchDetails = async () => {
+    for (let i = 0; ; i++) {
+      // a hung request never rejects: cap each try so the retry (and the error) can happen
+      const sig = window.AbortSignal && AbortSignal.timeout ? { signal: AbortSignal.timeout(12000) } : {};
+      try { return await api(`/api/video/${encodeURIComponent(vid)}`, sig); } catch (e) {
+        if (!alive()) throw e;
+        if (/not in the catalog|not found|404/i.test(e.message)) { e.gone = true; throw e; }
+        if (i < 2) { await new Promise((r) => setTimeout(r, 1500 * (i + 1))); continue; }
+        throw e;
+      }
+    }
+  };
+  try { v = await fetchDetails(); } catch (e) {
+    if (!alive()) return;
+    if (e.gone) {
+      if (sameAudio() && (P._handoff === vid || csLive())) P.stop();
+      main.innerHTML = `<div class="empty gone"><b>This video isn't available</b><p><a class="pill" href="https://www.youtube.com/watch?v=${esc(vid)}" target="_blank" rel="noopener">${I.yt}Open on YouTube</a></p><p><a href="/" data-link>Back to the feed</a></p></div>`;
       return;
     }
+    failMsg = e.message;
   }
-  if (location.pathname !== path) return;  // the user moved on while it loaded
-  const keep = early && $("#player");
+  if (!alive()) return;
   const proxy = !(await ytOk);  // YouTube unreachable: picture and sound both come through this server (always hybrid)
-  document.title = `${v.title} - ${TITLE}`;
-  const c = v.card || {}, ev = v.eval, ht = v.ht && v.ht.hn, st = v.state || {};
-  const resumeAt = tParam != null ? tParam : (st.pos && (!st.dur || st.pos < st.dur - 20) && st.pos > 15 ? Math.floor(st.pos) : 0);
-  const recs = v.mentions.filter((m) => m.stance === "rec" || m.stance === "strong_rec");
-  const other = v.mentions.filter((m) => !(m.stance === "rec" || m.stance === "strong_rec"));
-  const stanceEn = { strong_rec: "strongly recommends", rec: "recommends", reference: "reference", joke: "joke", critical: "critical" };
-  const mention = (m) => `<div class="mention ${m.stance}"><div class="who">${esc(m.author)} · ${esc(m.month)} · ${stanceEn[m.stance] || m.stance} · <a href="https://news.ycombinator.com/item?id=${m.hn_comment_id}" target="_blank" rel="noopener">open on HN</a>${m.story_title ? ` · in “${esc(m.story_title)}”` : ""}</div>${esc(m.text).replace(/\[VIDEO\]/g, "<i>[this video]</i>").replace(/\[LINK\]/g, "<i>[link]</i>")}</div>`;
-  const vinfo = { vid: v.vid, title: v.title, channel: v.channel, duration: v.duration };
-  const queue = v.related.map((r) => ({ vid: r.vid, title: r.title, channel: r.channel, duration: r.duration }));
+  if (!alive()) return;
+  if (!v) v = { vid, title: pc.title || "", channel: pc.channel || "", duration: pc.duration || null, chapters: [], related: [], mentions: [], card: {}, state: {}, _partial: true };
+  document.title = `${v.title || vid} - ${TITLE}`;
+  const st = v.state || {};
+  const resumeAt = tParam != null ? tParam : csLive() ? cs.start || 0 : (st.pos && (!st.dur || st.pos < st.dur - 20) && st.pos > 15 ? Math.floor(st.pos) : 0);
+  if (!earlyTap) pendingStart = resumeAt;
+  let vinfo = { vid: v.vid, title: v.title, channel: v.channel, duration: v.duration };
+  let queue = v.related.map((r) => ({ vid: r.vid, title: r.title, channel: r.channel, duration: r.duration }));
   const autoBg = ls.get("autoBg", true);
   const hybridOk = proxy || (isPhone() && autoBg);  // on phones: sound from <audio>, picture from a muted iframe (sound keeps going when locked)
-  main.innerHTML = `<div class="watch${ls.get("theatre", false) ? " theatre" : ""}">
-    <div class="wmain">
-      ${playerHTML(v.vid, hybridOk && !(P.cur && P.cur.vid === v.vid))}
-      <div class="wbody">
-      <h1 class="wtitle">${esc(v.title)}</h1>
-      <div class="wrow">
-        <div class="wchan">${chanLink(v)}<small>${[v.views ? fmtViews(v.views) : "", v.upload_date ? dateAgo(v.upload_date) : "", v.duration ? fmtDur(v.duration) : ""].filter(Boolean).join(" · ")}</small></div>
-        <div class="actions">
-          <button class="btn accent" id="bgBtn" title="Keeps playing with the screen off">${I.listen}<span>Listen in background</span></button>
-          <button class="btn ${st.rating > 0 ? "on" : ""}" data-r="1" aria-label="Like">${I.up}<span class="lbl-long">Like</span></button>
-          <button class="btn ${st.rating < 0 ? "on" : ""}" data-r="-1" aria-label="Show less like this">${I.down}<span class="lbl-long">Less</span></button>
-          <button class="btn ${st.later ? "on" : ""}" data-later aria-label="Watch later">${I.later}<span class="lbl-long">Later</span></button>
-          <a class="btn" href="https://www.youtube.com/watch?v=${v.vid}" target="_blank" rel="noopener" aria-label="Open on YouTube">${I.yt}<span class="lbl-long">YouTube</span></a>
-        </div>
-      </div>
-      ${resumeAt ? `<p class="resume">Resuming where you left off: ${fmtDur(resumeAt)} · <button class="ts" data-t="0:00">start over</button></p>` : ""}
-      <label class="toggle autobg" style="margin-top:10px"><input type="checkbox" id="autoBg" ${autoBg ? "checked" : ""}> Keep playing when the phone screen turns off</label>
-      <div class="desc">
-        <div class="dm">${[v.views ? fmtViews(v.views) : "", v.upload_date ? fmtDate(v.upload_date) : "", ht ? `recommended by ${ht.recommenders} ${ht.recommenders === 1 ? "person" : "people"} on HN` : "", v.source === "sub" && v.quality != null ? `agent score ${v.quality.toFixed(1)}/10` : ""].filter(Boolean).join(" · ")}</div>
-        <p>${esc(c.summary || "No summary yet.")}</p>
-        ${c.why ? `<p class="muted"><b>${v.source === "ht" ? "Why HN loves it:" : "Why watch:"}</b> ${esc(c.why)}</p>` : ""}
-        <div>${c.content_type ? `<span class="tag">${esc(c.content_type)}</span>` : ""}${c.level ? `<span class="tag">${esc(c.level)}</span>` : ""}${(c.categories || []).map((x) => `<span class="tag">${esc(x.name)}</span>`).join("")}${(c.tags || []).map((t) => `<span class="tag">#${esc(t)}</span>`).join("")}</div>
-      </div>
-      <div id="chatMobile"></div>
-      ${ev ? `<section class="panel"><h3>Agent review</h3>
-        <div class="evalhead"><span class="score">${(v.quality ?? 0).toFixed(1)}<small>/10</small></span><div><b>${esc(ev.verdict || "")}</b></div></div>
-        <p>${esc(ev.reasoning || "")}</p>
-        ${ev.audience ? `<p class="small muted"><b>For:</b> ${esc(ev.audience)}</p>` : ""}
-        ${ev.hn_signal ? `<p class="small muted"><b>HN signal:</b> ${esc(ev.hn_signal)}</p>` : ""}
-        ${(ev.highlights || []).length ? `<ul class="hl">${ev.highlights.map((h) => `<li><button class="ts" data-t="${fmtTs(h.t)}">${fmtTs(h.t)}</button> ${esc(h.note)}</li>`).join("")}</ul>` : ""}
-        <p class="small muted" style="margin-top:8px">${ev.agent ? `Claude Code agent <code>${esc(ev.agent)}</code>` : esc(ev.model || "")} · ${plural((ev.tools || []).length, "tool call")} (${esc([...new Set(ev.tools || [])].join(", "))})${ev.seconds ? ` · ${ev.seconds}s` : ""}</p>
-      </section>` : ""}
-      ${ht ? `<section class="panel"><h3>On Hacker News</h3>
-        <p class="small muted">${plural(ht.recommenders, "recommender")} · across ${plural(ht.rec_months, "month")} · ${ht.strong_recs} strong · ${ht.first_year}–${ht.last_year}</p>
-        ${v.ht.quote ? `<p style="font-size:16px"><i>“${esc(v.ht.quote.text)}”</i></p>` : ""}
-        ${recs.slice(0, 5).map(mention).join("")}
-        ${recs.length > 5 || other.length ? `<details><summary>All comments (${v.mentions.length})</summary>${recs.slice(5).concat(other).map(mention).join("")}</details>` : ""}
-      </section>` : ""}
-      </div>
-    </div>
-    <aside class="wside"><div id="chatDesk"></div>
-      <div class="row" style="justify-content:space-between"><div class="sectitle">Up next</div><label class="toggle"><input type="checkbox" id="autonext" ${ls.get("autonext", true) ? "checked" : ""}> Autoplay</label></div>
-      <div id="rels">${v.related.map((r) => `<a class="rel" href="/v/${r.vid}" data-link><span class="thumb">${thumb(r.vid)}${r.duration ? `<span class="dur">${fmtDur(r.duration)}</span>` : ""}</span><span><span class="t">${esc(r.title)}</span><span class="m">${esc(r.channel || "")}</span><span class="m">${esc(metaLine(r))}</span></span></a>`).join("")}</div>
-    </aside>
-  </div>`;
-  if (keep) $("#player").replaceWith(keep);
-  if (earlyTap && P.cur && P.cur.vid === v.vid) {  // tapped before the details came: give the sound its title, queue and resume point
-    P.cur = vinfo; P.queue = queue; P.meta(); P.ui();
-    if (resumeAt && tParam == null && P.a.currentTime < 10) P.seek(resumeAt);
+  const np = proxy && unplayable(v);
+  if (!early) {
+    $("#player").outerHTML = playerHTML(v.vid, { tap: hybridOk && !sameAudio(), iframe: true });
+  } else if (np) {
+    if (sameAudio() && (P._handoff === vid || csLive() || earlyTap)) P.stop();
+    const pl0 = $("#player"); pl0.querySelectorAll(".tapplay,.cx-poster").forEach((x) => x.remove()); pl0.insertAdjacentHTML("beforeend", npHTML(vid));
+  } else if (!earlyTap && !sameAudio() && !$("#tapPlay")) {  // a click start was rejected before we got here
+    const pl0 = $("#player"); pl0.querySelectorAll(".cx-poster").forEach((x) => x.remove());
+    pl0.insertAdjacentHTML("beforeend", tapHTML(vid, resumeAt && v.duration ? resumeAt / v.duration : 0));
+  } else if ($("#tapPlay") && resumeAt && v.duration && !$("#tapPlay .rbar")) {
+    $("#tapPlay").insertAdjacentHTML("beforeend", `<span class="rbar"><i style="width:${Math.min(100, (100 * resumeAt) / v.duration)}%"></i></span>`);
   }
-  const cb = chatBox({
-    kind: "video", vid: v.vid, title: "Talk about this video", messages: v.chat,
-    intro: "Ask anything about the video: a summary, whether a claim holds up, an explanation of a part, what to watch next. I read the transcript and the HN comments. Say “more videos like this” and I'll update your algorithm too.",
-    suggestions: ["Summarize this in 5 bullets", "Strongest and weakest argument?", "Is it worth watching? Which parts?", "Show me more like this"],
-  });
-  const mq = matchMedia("(max-width: 1000px)");
-  const place = () => { const tgt = mq.matches ? $("#chatMobile") : $("#chatDesk"); if (tgt && cb.parentElement !== tgt) tgt.appendChild(cb); };
-  place(); mq.addEventListener("change", place);
 
   /* --- player: YouTube iframe (video) ⇄ <audio> (background) --- */
   let ytp = null, vSession = Math.random().toString(36).slice(2), vPlayed = 0, vLast = null, vTimer = null, vLastSent = Date.now(), vSentPos = resumeAt || 0;
-  const sameAudio = () => P.cur && P.cur.vid === v.vid;
   let hybrid = false, ourSeek = 0, syncT = null, ytPauseAt = 0, wakeAt = 0, sysPauseAt = 0, userAt = 0, ctl = null;
   const native = () => ytp instanceof NativePlayer;
   const pipOn = () => native() && (document.pictureInPictureElement === ytp.v || ytp.v.webkitPresentationMode === "picture-in-picture");
-  const showCover = () => { $("#cover").hidden = !sameAudio() || hybrid; };
+  const showCover = () => { const c = $("#cover"); if (c) c.hidden = !sameAudio() || hybrid; document.body.classList.toggle("audio-cover", !!c && !c.hidden); P.miniVis(); };
   const vAccount = () => { if (hybrid) return; if (!ytp || !ytp.getCurrentTime) return; const t = ytp.getCurrentTime(); if (vLast != null && ytp.getPlayerState() === 1) { const d = t - vLast; if (d > 0 && d < 5) vPlayed += d; } vLast = t; };
   const vFlush = (beacon = false) => {
     if (!ytp || !ytp.getCurrentTime || hybrid) return;
@@ -1430,10 +1652,11 @@ async function pageWatch(vid, tParam) {
     sendProgress(v.vid, JSON.stringify({ pos, dur: ytp.getDuration() || v.duration, delta: Math.round(vPlayed * 10) / 10, mode: "video", session: vSession }), beacon);
     vPlayed = 0; vLastSent = Date.now();
   };
+  const qOrNull = () => (v._partial ? null : upNext(queue));
   const toAudio = (auto = false) => {
     let t = resumeAt;
     try { if (ytp && ytp.getCurrentTime) { t = ytp.getCurrentTime() || t; vFlush(); ytp.pauseVideo(); } } catch (e) {}
-    const pr = P.play(vinfo, t, queue, auto);
+    const pr = P.play(vinfo, t, qOrNull(), auto);
     showCover();
     return pr;
   };
@@ -1442,9 +1665,7 @@ async function pageWatch(vid, tParam) {
     const t = P.a.currentTime || 0; P.stop(); showCover();
     if (ytp && ytp.seekTo) { ytp.seekTo(t, true); ytp.playVideo(); }
   };
-  /* phone hybrid mode: sound starts in <audio> from the user's tap (what iOS requires), the iframe is muted and synced.
-     When the screen locks iOS stops the iframe but the sound is already playing; on wake the picture catches up. */
-  const ytSeek = (t) => { ourSeek = Date.now(); ytp.seekTo(t, true); };
+  const ytSeek = (t) => { ourSeek = Date.now(); if (ytp && ytp.seekTo) ytp.seekTo(t, true); };
   /* While the watch page shows the picture, the sound player's history counts as "video" (seen on screen); only
      sound without the picture (mini player, background) is "audio". Flush before switching so seconds land right. */
   const setHybrid = (on) => {
@@ -1453,30 +1674,29 @@ async function pageWatch(vid, tParam) {
     hybrid = on;
   };
   const startHybrid = (t0) => {
+    if (!alive() || np) return;
     setHybrid(true); const tp = $("#tapPlay"); if (tp) tp.remove();
-    const at = typeof t0 === "number" ? t0 : resumeAt;
+    const at = typeof t0 === "number" ? t0 : pendingStart;
     if (sameAudio() && typeof t0 === "number" && Math.abs(P.a.currentTime - t0) > 1) P.seek(t0);
-    const pr = sameAudio() ? (P.a.paused ? P.resume() : null) : P.play(vinfo, at, queue);
+    const pr = sameAudio() ? (P.a.paused ? P.resume() : null) : P.play(vinfo, at, qOrNull());
     if (pr) pr.catch(() => {});
     if (ytp && ytp.mute) { ytp.mute(); ytSeek(at || P.a.currentTime || 0); ytp.playVideo(); }
     showCover(); sync();
   };
   // back on the watch page while its sound plays (proxy: also when paused; the picture shows the spot and the controls drive the sound)
-  if (hybridOk && sameAudio() && (proxy || !P.a.paused)) setHybrid(true);
+  if (hybridOk && !np && sameAudio() && (proxy || !P.a.paused || csLive())) setHybrid(true);
   const sync = () => {
-    clearTimeout(syncT); syncT = setTimeout(sync, 700);
+    clearTimeout(syncT); if (!alive()) return; syncT = setTimeout(sync, 700);
     if (!hybrid || !ytp || !ytp.getPlayerState || (document.visibilityState !== "visible" && !pipOn()) || (ctl && ctl.scrubbing())) return;
     if (!P.cur) { setHybrid(false); ytp.pauseVideo(); showCover(); return; }               // mini player was closed
     if (!sameAudio()) { go(`/v/${P.cur.vid}`); return; }                                  // audio moved on to the next video
     if (!ytp.isMuted()) ytp.mute();
-    const st = ytp.getPlayerState(), at = P.a.currentTime, yt = ytp.getCurrentTime();
-    if (P.a.paused) { if (st === 1) ytp.pauseVideo(); return; }
-    if (st === 2 && Date.now() - ytPauseAt < 1500) return;                               // the user may be pausing
-    if (st !== 1 && st !== 3) { ytSeek(at); ytp.playVideo(); return; }
-    if (st === 1) {
+    const s2 = ytp.getPlayerState(), at = P.a.currentTime, yt = ytp.getCurrentTime();
+    if (P.a.paused) { if (s2 === 1) ytp.pauseVideo(); return; }
+    if (s2 === 2 && Date.now() - ytPauseAt < 1500) return;                               // the user may be pausing
+    if (s2 !== 1 && s2 !== 3) { ytSeek(at); ytp.playVideo(); return; }
+    if (s2 === 1) {
       const d = yt - at;
-      // the user seeked in YouTube's player (the proxied video reports its seeks itself, see "seeking" below). Not
-      // right after a wake or a seek of the sound (mini player, lock screen, timestamps): then the picture is behind
       if (!native() && Math.abs(d) > 2.5 && Date.now() - ourSeek > 4000 && Date.now() - wakeAt > 4000 && Date.now() - (P._seekAt || 0) > 4000) { P.seek(yt); ourSeek = Date.now(); return; }
       if (Math.abs(d) > 0.6 && Date.now() - ourSeek > 1500) ytSeek(at + 0.2);
       if (ytp.getPlaybackRate() !== P.a.playbackRate) ytp.setPlaybackRate(P.a.playbackRate);
@@ -1484,82 +1704,107 @@ async function pageWatch(vid, tParam) {
   };
   const onWake = () => { if (document.visibilityState === "visible" && hybrid) { wakeAt = Date.now(); ourSeek = 0; sync(); } };
   document.addEventListener("visibilitychange", onWake);
-  if ($("#tapPlay")) $("#tapPlay").onclick = startHybrid;
-  $("#bgBtn").onclick = () => { if (hybrid) { toast("Already playing as audio; you can turn the screen off"); return; } if (sameAudio()) { toast("Already playing in the background"); return; } toAudio(false); toast("Playing in the background. You can turn the screen off"); };
+  if ($("#tapPlay")) $("#tapPlay").onclick = () => startHybrid();
   $("#toVideo").onclick = toVideo;
-  $("#autoBg").onchange = (e) => ls.set("autoBg", e.target.checked);
-  $("#autonext").onchange = (e) => ls.set("autonext", e.target.checked);
   document.addEventListener("audiochange", showCover);
   showCover();
+  // click start: the poster with a spinner until the picture shows its first frame; a rejected start gets the play button
+  const dropPoster = () => { const p0 = $("#player .cx-poster"); if (p0) p0.remove(); };
+  const onStartFail = () => {
+    if (!alive() || np) return;
+    dropPoster(); setHybrid(false);
+    if (!$("#tapPlay")) { $("#player").insertAdjacentHTML("beforeend", tapHTML(vid, resumeAt && v.duration ? resumeAt / v.duration : 0)); $("#tapPlay").onclick = () => startHybrid(); }
+    P.miniVis();
+  };
+  document.addEventListener("ht:startfail", onStartFail);
+  if (cs && cs.rejected) onStartFail();
   const onVis = () => {
     if (document.visibilityState !== "hidden" || !ytp || !ytp.getPlayerState) return;
     if (ctl) ctl.endHold();
-    /* Hidden page (lock, app or tab switch): stop the muted picture so the sound is the page's only playing media. iOS
-       stops a playing video itself on lock and would otherwise take the page's media session down with it; it also
-       stops the 720p download competing with the sound. sync() restarts the picture on return; not in PiP. */
+    /* Hidden page (lock, app or tab switch): stop the muted picture so the sound is the page's only playing media. */
     if (hybrid) { if (!pipOn()) { sysPauseAt = Date.now(); try { ytp.pauseVideo(); } catch (e) {} } return; }
-    // YouTube's iframe: when the phone locks the video stops; switch to audio at that moment
     if (!ls.get("autoBg", true) || !isPhone()) return;
     if (ytp.getPlayerState() === 1 && !sameAudio()) { const pr = toAudio(true); if (pr) pr.catch(() => {}); }
   };
   document.addEventListener("visibilitychange", onVis);
-  (proxy ? Promise.resolve({ Player: NativePlayer }) : loadYT()).then((YT) => {
-    if (!$("#ytp")) return;
+  const prevItem = () => { const h = (P.hist || []).filter((x) => x.vid !== v.vid); return h[h.length - 1] || null; };
+  const ctlNext = (auto) => {
+    if (hybrid && sameAudio() && P.queue.length) { handoff(P.queue[0], 0, { auto, viaNext: true }); return; }
+    const n = upNext(queue)[0] || queue[0]; if (n) handoff(n, 0, { auto });
+  };
+  if (!np) (proxy ? Promise.resolve({ Player: NativePlayer }) : loadYT()).then((YT) => {
+    if (!alive() || !$("#ytp")) return;
     ytp = new YT.Player("ytp", {
       host: "https://www.youtube-nocookie.com", videoId: v.vid,
       playerVars: { start: resumeAt || 0, rel: 0, playsinline: 1, modestbranding: 1, autoplay: sameAudio() || hybridOk ? 0 : 1 },
       events: {
-        onReady: () => { if (hybrid) { ytp.mute(); ytSeek(P.a.currentTime || resumeAt || 0); ytp.playVideo(); sync(); } },
+        onReady: () => { if (alive() && hybrid) { ytp.mute(); ytSeek(P.a.currentTime || resumeAt || 0); ytp.playVideo(); sync(); } },
         onStateChange: (e) => {
+          if (!alive()) return;
           if (hybrid) {
-            /* The user paused the picture (its controls, keyboard, PiP window): pause the sound too. Never for a pause
-               the OS makes when the screen locks: ours on hide (sysPauseAt), or one that the page hiding follows. A
-               touch on the player just before means the user; else wait and check the page stayed visible. */
+            /* The user paused the picture from outside our controls (PiP window, iOS fullscreen): pause the sound too.
+               Never for a pause the OS makes when the screen locks, nor the one a double-click fullscreen causes. */
             if (e.data === 2) {
               const at = ytPauseAt = Date.now();
               if (Date.now() - sysPauseAt < 1000 || P.a.paused) return;
-              if (pipOn() || (native() && document.visibilityState === "visible" && Date.now() - userAt < 1500)) { P.pause(); return; }
+              if (native()) { if (pipOn() || ytp.v.webkitDisplayingFullscreen) P.pause(); return; }
               setTimeout(() => {
-                if (hybrid && document.visibilityState === "visible" && P.hiddenAt < at && Date.now() - wakeAt > 2000 && ytp.getPlayerState() === 2 && !P.a.paused && Date.now() - ourSeek > 1500) P.pause();
+                if (alive() && hybrid && document.visibilityState === "visible" && P.hiddenAt < at && Date.now() - wakeAt > 2000 && ytp.getPlayerState() === 2 && !P.a.paused && Date.now() - ourSeek > 1500) P.pause();
               }, 700);
             }
-            if (e.data === 1 && P.a.paused && (document.visibilityState === "visible" || pipOn())) P.resume().catch(() => {});
+            if (e.data === 1 && P.a.paused && !native() && (document.visibilityState === "visible" || pipOn())) P.resume().catch(() => {});
+            if (e.data === 1 && P.a.paused && native() && pipOn()) P.resume().catch(() => {});
             return;
           }
-          if (proxy && e.data === 1) { startHybrid(ytp.getCurrentTime()); return; }  // the proxied picture has no sound: its play button starts the sound
+          if (proxy && e.data === 1) { startHybrid(P.a.currentTime && sameAudio() ? P.a.currentTime : pendingStart); return; }
           if (e.data === 1) { vLast = ytp.getCurrentTime(); if (sameAudio() && !P.a.paused) P.a.pause(); clearInterval(vTimer); vTimer = setInterval(() => { vAccount(); if (Date.now() - vLastSent > 15000) vFlush(); }, 1000); }
           else { clearInterval(vTimer); if (e.data === 2 || e.data === 0) vFlush(); }
           if (e.data === 0 && ls.get("autonext", true) && queue[0]) go(`/v/${queue[0].vid}`);
         },
       },
     });
-    /* A seek the user makes in the video's own controls moves the sound. Only right after a touch/click/key on the
-       player (or from the PiP window): engines also jump by themselves in this fragmented MP4 (WebKit lands at the
-       end or start after a resume), and that must never drag the sound along. Ours are marked by ytSeek. */
-    if (native()) ytp.v.addEventListener("seeking", () => {
-      if (!hybrid || Date.now() - ourSeek < 800 || Date.now() - ytp.initSeekAt < 800 || (ctl && ctl.scrubbing())) return;
-      if (Date.now() - userAt > 4000 && !pipOn() && !ytp.v.webkitDisplayingFullscreen) return;
-      P.seek(ytp.v.currentTime); ourSeek = Date.now();
-    });
     if (native()) {
-      ctl = mountControls({ pl: $("#player"), vd: ytp.v, v, queue, resumeAt, hybrid: () => hybrid, same: sameAudio, start: startHybrid,
-        ytSeek: (t) => ytSeek(t), sync: () => sync(), theatre: () => theatre(), isTheatre: () => $(".watch").classList.contains("theatre") });
+      const vd = ytp.v;
+      vd.poster = thumbUrl(v.vid);
+      const firstFrame = () => { if (vd.currentTime > 0) dropPoster(); };
+      vd.addEventListener("playing", firstFrame); vd.addEventListener("timeupdate", firstFrame);
+      /* A seek in the picture's own UI (PiP window, iOS fullscreen) moves the sound; never an engine's own jump. */
+      vd.addEventListener("seeking", () => {
+        if (!hybrid || Date.now() - ourSeek < 800 || Date.now() - ytp.initSeekAt < 800 || (ctl && ctl.scrubbing())) return;
+        if (!pipOn() && !vd.webkitDisplayingFullscreen) return;
+        P.seek(vd.currentTime); ourSeek = Date.now();
+      });
+      if (!alive()) return;
+      ctl = mountControls({ pl: $("#player"), vd, v, queue, resumeAt: pendingStart, hybrid: () => hybrid, same: sameAudio, start: startHybrid,
+        ytSeek: (t) => ytSeek(t), sync: () => sync(), theatre: () => theatre(), isTheatre: () => $(".watch").classList.contains("theatre"),
+        next: ctlNext, prev: () => { const p = prevItem(); if (p) handoff(p, 0); }, prevItem });
       window.__cx = ctl;
+      if (csLive() && cs.start > 0) resumedNote(cs.start);
     }
   });
+  const resumedNote = (t) => {
+    const n = document.createElement("div"); n.className = "cx-resumed resume";
+    n.innerHTML = `Resumed at ${fmtDur(t)} · <button class="ts" data-t="0:00">Start over</button>`;
+    $("#player").appendChild(n); setTimeout(() => n.remove(), 5000);
+  };
   const pl = $("#player");
   for (const k of ["pointerdown", "pointerup", "touchstart", "touchmove", "touchend", "keydown", "wheel"]) pl.addEventListener(k, () => { userAt = Date.now(); }, { capture: true, passive: true });
 
-  /* theatre mode (desktop): the player spans the content width; a CSS-only layout switch, the player node never moves
-     (moving a playing <video> can pause it). Button in the player and the "t" key; remembered. */
+  /* theatre mode (wide windows only): a CSS-only layout switch, the player node never moves. */
   const theatre = (on) => {
+    if (!wide.matches) return;
     on = on == null ? !$(".watch").classList.contains("theatre") : on;
-    $(".watch").classList.toggle("theatre", on); ls.set("theatre", on);
-    $("#theatreBtn").setAttribute("aria-pressed", on);
+    $(".watch").classList.toggle("theatre", on); document.body.classList.toggle("theatre-on", on); ls.set("theatre", on);
+    if ($("#theatreBtn")) $("#theatreBtn").setAttribute("aria-pressed", on);
     if (ctl) ctl.theatre();
+    stick();
   };
-  $("#theatreBtn").setAttribute("aria-pressed", $(".watch").classList.contains("theatre"));
-  $("#theatreBtn").onclick = (e) => { e.stopPropagation(); theatre(); };
+  const onWide = () => { document.body.classList.toggle("theatre-on", wide.matches && $(".watch").classList.contains("theatre")); stick(); };
+  wide.addEventListener("change", onWide);
+  if ($("#theatreBtn")) {
+    $("#theatreBtn").setAttribute("aria-pressed", $(".watch").classList.contains("theatre"));
+    $("#theatreBtn").onclick = (e) => { e.stopPropagation(); theatre(); };
+  }
   const onKey = (e) => {  // YouTube iframe mode only; the proxy player's own keys live in mountControls
     if (ctl || e.key !== "t" || e.ctrlKey || e.metaKey || e.altKey || isPhone()) return;
     const t = e.target; if (t.closest && t.closest("input, textarea, select, [contenteditable]")) return;
@@ -1567,35 +1812,266 @@ async function pageWatch(vid, tParam) {
   };
   document.addEventListener("keydown", onKey);
 
-  main.addEventListener("click", seekHandler);
-  function seekHandler(e) {
-    const b = e.target.closest(".ts"); if (!b) return;
+  /* --- sticky columns: the shorter column scrolls until its end is in view, then stays (no empty column) --- */
+  const stick = () => {
+    const w = $(".watch"); if (!w) return;
+    const th = w.classList.contains("theatre");
+    const cols = [th ? $(".wbody") : $(".wmain"), $(".wside")], other = th ? $(".wmain") : $(".wbody");
+    if (other) other.style.removeProperty("--st");
+    const top0 = (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--top")) || 64) + 24;
+    for (const el of cols) {
+      if (!el) continue;
+      if (!wide.matches) { el.style.removeProperty("--st"); continue; }
+      const h = el.offsetHeight;
+      el.style.setProperty("--st", `${h + top0 + 24 <= innerHeight ? top0 : innerHeight - h - 24}px`);
+    }
+  };
+  const ro = new ResizeObserver(() => stick());
+  ro.observe($(".wmain")); ro.observe($(".wside")); ro.observe($(".wbody"));
+  window.addEventListener("resize", stick);
+
+  /* --- seek links (.ts): description, key moments, chapters, the resume note; also inside sheets --- */
+  const seekHandler = (e) => {
+    const b = e.target.closest(".ts"); if (!b || !(main.contains(b) || b.closest(".sheet"))) return;
+    e.preventDefault();
     const t = tsToSec(b.dataset.t);
-    if (sameAudio()) { P.seek(t); if (hybrid && ytp && ytp.seekTo) ytSeek(t); if (P.a.paused) P.resume().catch(() => {}); return; }
-    if (proxy) { startHybrid(t); return; }
-    if (ytp && ytp.seekTo) { ytp.seekTo(t, true); ytp.playVideo(); $("#player").scrollIntoView({ behavior: "smooth", block: "center" }); }
-  }
-  $$(".actions [data-r]").forEach((b) => b.addEventListener("click", async () => {
-    const r = Number(b.dataset.r), on = !b.classList.contains("on");
-    await api(`/api/video/${v.vid}/state`, { method: "POST", body: { rating: on ? r : 0 } });
-    $$(".actions [data-r]").forEach((x) => x.classList.remove("on")); if (on) b.classList.add("on");
-    toast(on ? (r > 0 ? "Liked. You'll see more like this" : "OK. You'll see less like this") : "Undone");
-  }));
-  $(".actions [data-later]").addEventListener("click", async (e) => {
-    const b = e.currentTarget, on = !b.classList.contains("on");
-    await api(`/api/video/${v.vid}/state`, { method: "POST", body: { later: on } }); b.classList.toggle("on", on);
-    toast(on ? "Saved to Watch later" : "Removed from Watch later");
-  });
+    if (b.closest(".sheet")) closeSheet(false, true);
+    if (np) return;
+    if (sameAudio()) { P.seek(t); if (hybrid && ytp && ytp.seekTo) ytSeek(t); if (P.a.paused) P.resume().catch(() => {}); }
+    else if (proxy) startHybrid(t);
+    else if (ytp && ytp.seekTo) { ytp.seekTo(t, true); ytp.playVideo(); }
+    if (isPhoneW() || $("#player").getBoundingClientRect().bottom < 0) $("#player").scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+  document.addEventListener("click", seekHandler);
+
+  let cleaned = false;
   cleanup = () => {
+    cleaned = true;
     if (ctl) ctl.destroy(); document.removeEventListener("keydown", onKey);
     vFlush(); clearInterval(vTimer); clearTimeout(syncT); setHybrid(false);
     document.removeEventListener("visibilitychange", onWake);
     document.removeEventListener("visibilitychange", onVis); document.removeEventListener("audiochange", showCover);
-    mq.removeEventListener("change", place); main.removeEventListener("click", seekHandler);
+    document.removeEventListener("ht:startfail", onStartFail);
+    document.removeEventListener("click", seekHandler);
+    wide.removeEventListener("change", onWide); window.removeEventListener("resize", stick); ro.disconnect();
+    document.body.classList.remove("theatre-on", "audio-cover");
+    closeWmenu();
     try { if (ytp && ytp.destroy) ytp.destroy(); } catch (e) {}
   };
   window.__ytp = () => ytp;  // for tests
   window.__hybrid = () => hybrid;
+
+  /* --- the details below the player and the Up next column --- */
+  const fill = (d) => {
+    if (!alive() || cleaned) return;
+    v = d; vinfo = { vid: v.vid, title: v.title, channel: v.channel, duration: v.duration };
+    queue = v.related.map((r) => ({ vid: r.vid, title: r.title, channel: r.channel, duration: r.duration }));
+    document.title = `${v.title} - ${TITLE}`;
+    if (sameAudio()) { P.cur = Object.assign({}, P.cur, vinfo); P.queue = upNext(queue); P.meta(); P.ui(); }
+    renderBody(); renderSide(); stick();
+  };
+  const renderSide = () => {
+    const sw = !ctl && !np && !proxy ? `<label class="sw"><input type="checkbox" id="autonext" role="switch" ${ls.get("autonext", true) ? "checked" : ""}><i></i>Autoplay</label>` : "";
+    $(".wside").innerHTML = `<div class="upnext-hd"><span>Up next</span>${sw}</div>
+      <div id="rels">${v.related.length ? v.related.map((r) => `<a class="rel" href="/v/${r.vid}" data-link ${vattrs(r)}><span class="thumb">${thumb(r.vid)}${r.duration ? `<span class="dur">${fmtDur(r.duration)}</span>` : ""}${posOf(r) ? `<span class="prog"><i style="width:${(100 * posOf(r)) / (r.duration || r.dur)}%"></i></span>` : ""}</span><span class="rt"><span class="t">${esc(r.title)}</span><span class="m">${esc(r.channel || "")}</span><span class="m">${esc(metaLine(r))}</span><span class="m pm">${esc([r.channel, metaLine(r)].filter(Boolean).join(" · "))}</span></span></a>`).join("")
+        : `<p class="small muted">No related videos yet. <a href="/" data-link>Back to the feed</a></p>`}</div>`;
+  };
+  const renderBody = () => {
+    const c = v.card || {}, ev = v.eval, ht = v.ht && v.ht.hn, s2 = v.state || {}, ci = v.channel_info || {};
+    const tags = [...new Set([...(c.tags || []), ...((v.description || "").match(/(^|\s)#([\p{L}\p{N}_]{2,40})/gu) || []).map((x) => x.trim().slice(1))])];
+    const views = v.views ? fmtViews(v.views) : "";
+    const dm = [views, v.upload_date ? dateAgo(v.upload_date) : ""].filter(Boolean).join(" · ");
+    const dmX = [views, v.upload_date ? fmtDate(v.upload_date) : ""].filter(Boolean).join(" · ");
+    const body = [c.summary ? `<p class="dsum">${esc(c.summary)}</p>` : "", v.description ? `<div class="dtxt">${richText(v.description)}</div>` : ""].join("");
+    const chapters = (v.chapters || []).filter((x) => x && x.title);
+    const extra = [
+      c.why ? `<p><b>${v.source === "ht" ? "Why HN loves it:" : "Why watch:"}</b> ${esc(c.why)}</p>` : "",
+      chapters.length ? `<div class="dsec"><h4>Chapters</h4><div class="chaps">${chapters.map((x) => `<button class="ts chap" data-t="${fmtTs(x.start)}"><span class="cth" style="background-image:url(${thumbUrl(v.vid)})"></span><b>${esc(x.title)}</b><span>${fmtTs(x.start)}</span></button>`).join("")}</div></div>` : "",
+      ev && (ev.highlights || []).length ? `<div class="dsec"><h4>Key moments</h4><ul class="hl">${ev.highlights.map((h) => `<li><button class="ts" data-t="${fmtTs(h.t)}">${fmtTs(h.t)}</button> ${esc(h.note)}</li>`).join("")}</ul></div>` : "",
+      ev ? `<div class="dsec rev"><h4>Agent review</h4><div class="evalhead"><span class="score">${(v.quality ?? 0).toFixed(1)}<small>/10</small></span><b>${esc(ev.verdict || "")}</b></div>
+        <p>${esc(ev.reasoning || "")}</p>${ev.audience ? `<p class="small muted"><b>For:</b> ${esc(ev.audience)}</p>` : ""}${ev.hn_signal ? `<p class="small muted"><b>HN signal:</b> ${esc(ev.hn_signal)}</p>` : ""}
+        <p class="small muted">${ev.agent ? `Claude Code agent <code>${esc(ev.agent)}</code>` : esc(ev.model || "")} · ${plural((ev.tools || []).length, "tool call")}${ev.seconds ? ` · ${ev.seconds}s` : ""}</p></div>` : "",
+      ht && ht.recommenders > 0 ? `<p class="dsec">Recommended by ${plural(ht.recommenders, "person").replace("persons", "people")} on HN across ${plural(ht.rec_months, "month")} (${ht.first_year}-${ht.last_year})</p>` : "",
+      c.content_type || c.level || (c.categories || []).length || tags.length ? `<div class="dsec"><h4>Topics</h4><p class="muted">${esc([c.content_type, c.level, ...(c.categories || []).map((x) => x.name)].filter(Boolean).join(" · "))}</p>${tags.length ? `<p>${tags.map(tagLink).join(" ")}</p>` : ""}</div>` : "",
+    ].filter(Boolean).join("");
+    const empty = !body && !extra;
+    const hashLine = tags.slice(0, 3).map(tagLink).join(" ");
+    const descInner = (x) => `<div class="dm">${esc(x ? dmX : dm)}${hashLine ? ` <span class="dtags">${hashLine}</span>` : ""}</div>${body ? `<div class="dbody">${body}</div>` : ""}${extra ? `<div class="dx">${extra}</div>` : ""}`;
+    const mentions = v.mentions || [];
+    const stanceChip = { strong_rec: "Strongly recommends", critical: "Critical" };
+    const cmHTML = (m) => `<div class="cm" data-at="${esc(m.month || "")}"><span class="cav">${initials(m.author)}</span><div><div class="cmh"><b>${esc(m.author)}</b> · ${esc(m.month || "")}${stanceChip[m.stance] ? ` <span class="chip-s ${m.stance}">${stanceChip[m.stance]}</span>` : ""}</div>
+      <div class="cmt">${esc(m.text).replace(/\[VIDEO\]/g, "<i>[this video]</i>").replace(/\[LINK\]/g, "<i>[link]</i>")}</div><button type="button" class="cmore" hidden>Read more</button>
+      <div class="cml"><a href="https://news.ycombinator.com/item?id=${m.hn_comment_id}" target="_blank" rel="noopener">Open on HN ↗</a>${m.story_title ? `<span>in “${esc(m.story_title)}”</span>` : ""}</div></div></div>`;
+    const order = { strong_rec: 0, rec: 1, reference: 2, critical: 3, joke: 4 };
+    const top = [...mentions].sort((a, b) => (order[a.stance] ?? 5) - (order[b.stance] ?? 5));
+    const subOn = !!ci.subscribed;
+    $(".wbody").innerHTML = `<h1 class="wtitle">${esc(v.title || "")}</h1>
+      <button type="button" class="dline"><span>${esc([v.views ? fmtViews(v.views) : "", shortAgo(v.upload_date)].filter(Boolean).join(" · "))}</span>${tags.slice(0, 2).map((t) => `<span class="dl-t">#${esc(t)}</span>`).join("")}<b>…more</b></button>
+      <div class="wrow">
+        <div class="wch">${avatarHTML(v)}<div class="nm">${v.channel ? `<a class="cn" href="${chanHref(v)}" data-link>${esc(v.channel)}</a>` : ""}${ci.followers != null ? `<span class="subs">${fmtSubs(ci.followers)}</span>` : ""}</div>
+          ${v.channel_id ? `<button type="button" id="subBtn" class="subbtn${subOn ? " on" : ""}">${subOn ? "Subscribed" : "Subscribe"}</button>` : ""}</div>
+        <div class="actions">
+          <div class="seg2"><button type="button" class="pill${s2.rating > 0 ? " on" : ""}" data-r="1" aria-label="Like">${I.up}<span>Like</span></button><i></i><button type="button" class="pill ic${s2.rating < 0 ? " on" : ""}" data-r="-1" aria-label="Not for me" title="Show less like this">${I.down}</button></div>
+          <button type="button" class="pill a-share" data-share aria-label="Share">${I.share}<span>Share</span></button>
+          <button type="button" class="pill a-save${s2.later ? " on" : ""}" data-later aria-label="Save">${I.later}<span>Save</span></button>
+          <a class="pill a-yt" href="https://www.youtube.com/watch?v=${v.vid}" target="_blank" rel="noopener" aria-label="Open on YouTube">${I.yt}<span>YouTube</span></a>
+          <button type="button" class="pill ic a-more" data-more aria-label="More actions" aria-haspopup="menu">${I.dots}</button>
+        </div>
+      </div>
+      ${failMsg ? `<div class="dfail">Couldn't load the details. <button type="button" class="pill small" id="dRetry">Try again</button></div>` : ""}
+      <section class="desc${empty ? " empty" : ""}" tabindex="0">${descInner(false)}${!empty ? `<button type="button" class="dmore">…more</button><button type="button" class="dless">Show less</button>` : ""}</section>
+      <section class="wchat collapsed"><button type="button" class="wchat-t"><b>Ask about this video</b><span>${esc(lastAssistant(v.chat) || "Summaries, claims, what to watch next")}</span><svg viewBox="0 0 24 24"><path d="M8.6 16.6 10 18l6-6-6-6-1.4 1.4 4.6 4.6z"/></svg></button><button type="button" class="pill small wchat-x">Close</button></section>
+      ${mentions.length ? `<section class="wcm">
+        <button type="button" class="wcm-t"><span class="wcm-h"><b>Comments</b> ${mentions.length}</span><span class="wcm-f"><span class="cav sm">${initials(top[0].author)}</span><span class="wcm-x">${esc(top[0].text).replace(/\[VIDEO\]/g, "[this video]").replace(/\[LINK\]/g, "[link]")}</span></span></button>
+        <div class="wcm-full"><div class="wcm-hd"><h2>${plural(mentions.length, "comment")} from Hacker News</h2><div class="sortp"><button type="button" class="pill small on" data-sort="top">Top</button><button type="button" class="pill small" data-sort="new">Newest</button></div></div>
+          ${v.ht && v.ht.quote ? `<blockquote class="cq">“${esc(v.ht.quote.text)}”${v.ht.quote.author ? `<small>— ${esc(v.ht.quote.author)}</small>` : ""}</blockquote>` : ""}
+          <div class="cms">${top.map(cmHTML).join("")}</div></div>
+      </section>` : ""}
+      <div class="wkeep" hidden>${proxy ? `<input type="checkbox" id="autoBg" ${autoBg ? "checked" : ""}>` : ""}</div>`;
+    bindBody(top, cmHTML, descInner, empty, tags);
+  };
+  const lastAssistant = (msgs) => { const m = (msgs || []).filter((x) => x.role === "assistant").pop(); return m ? m.content.replace(/[#*_`>]/g, "").slice(0, 140) : ""; };
+
+  /* --- the "…" menu: Open on YouTube, Copy link at current time, stand-ins for the actions the row hides --- */
+  let wmenu = null;
+  function closeWmenu() { if (wmenu) { wmenu.remove(); wmenu = null; document.removeEventListener("pointerdown", wmOut, true); } }
+  const wmOut = (e) => { if (wmenu && !wmenu.contains(e.target) && !e.target.closest("[data-more]")) closeWmenu(); };
+  const openWmenu = (b) => {
+    if (wmenu) { closeWmenu(); return; }
+    const rows = [];
+    for (const x of $$(".actions > [data-share], .actions > [data-later]")) {
+      if (getComputedStyle(x).display !== "none") continue;
+      const lab = x.hasAttribute("data-share") ? "Share" : x.classList.contains("on") ? "Saved" : "Save";
+      rows.push(`<button type="button" data-standin="${x.hasAttribute("data-share") ? "share" : "later"}" class="${x.classList.contains("on") ? "on" : ""}">${x.hasAttribute("data-share") ? I.share : I.later}${lab}</button>`);
+    }
+    rows.push(`<a href="https://www.youtube.com/watch?v=${v.vid}" target="_blank" rel="noopener">${I.yt}Open on YouTube</a>`);
+    rows.push(`<button type="button" data-copyt>${I.link}Copy link at current time</button>`);
+    if (!proxy && isPhone()) rows.push(`<button type="button" id="bgBtn">${I.listen}Listen in background</button><label class="wm-sw"><span>Keep playing with the screen off</span><input type="checkbox" id="autoBg" role="switch" ${ls.get("autoBg", true) ? "checked" : ""}></label>`);
+    wmenu = document.createElement("div"); wmenu.className = "wmenu"; wmenu.setAttribute("role", "menu");
+    wmenu.innerHTML = rows.join("");
+    document.body.appendChild(wmenu);
+    const r = b.getBoundingClientRect(), w = wmenu.offsetWidth, h = wmenu.offsetHeight;
+    wmenu.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, r.right - w)) + scrollX}px`;
+    wmenu.style.top = `${(r.bottom + 4 + h > innerHeight ? r.top - h - 4 : r.bottom + 4) + scrollY}px`;
+    document.addEventListener("pointerdown", wmOut, true);
+    wmenu.addEventListener("click", (e) => {
+      const x = e.target.closest("[data-standin],[data-copyt],#bgBtn,a"); if (!x) return;
+      if (x.dataset.standin) { const o = $(x.dataset.standin === "share" ? ".actions > [data-share]" : ".actions > [data-later]"); closeWmenu(); if (o) o.click(); return; }
+      if (x.hasAttribute("data-copyt")) { const t = Math.floor(sameAudio() ? P.a.currentTime : pendingStart); copyLink(`${location.origin}/v/${v.vid}${t > 0 ? `?t=${t}` : ""}`); closeWmenu(); return; }
+      if (x.id === "bgBtn") { closeWmenu(); if (hybrid || sameAudio()) { toast("Already playing in the background"); return; } toAudio(false); toast("Playing in the background. You can turn the screen off"); return; }
+      closeWmenu();
+    });
+    const ab = $("#autoBg", wmenu); if (ab) ab.onchange = (e) => ls.set("autoBg", e.target.checked);
+  };
+  const copyLink = (u) => {
+    const done = () => toast("Link copied");
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(u).then(done, () => { prompt("Copy this link", u); });
+    else prompt("Copy this link", u);
+  };
+
+  const bindBody = (top, cmHTML, descInner, empty, tags) => {
+    const wb = $(".wbody");
+    // like / not for me
+    $$(".actions [data-r]").forEach((b) => b.addEventListener("click", async () => {
+      const r = Number(b.dataset.r), on = !b.classList.contains("on");
+      try { await api(`/api/video/${v.vid}/state`, { method: "POST", body: { rating: on ? r : 0 } }); } catch (e) { toast(e.message); return; }
+      $$(".actions [data-r]").forEach((x) => x.classList.remove("on")); if (on) b.classList.add("on");
+      toast(on ? (r > 0 ? "Liked. You'll see more like this" : "OK. You'll see less like this") : "Undone");
+    }));
+    $(".actions [data-later]").addEventListener("click", async (e) => {
+      const b = e.currentTarget, on = !b.classList.contains("on");
+      try { await api(`/api/video/${v.vid}/state`, { method: "POST", body: { later: on } }); } catch (er) { toast(er.message); return; }
+      b.classList.toggle("on", on); b.querySelector("span").textContent = on ? "Saved" : "Save";
+      toast(on ? "Saved to Watch later" : "Removed from Watch later");
+    });
+    if ($(".actions [data-later].on span")) $(".actions [data-later].on span").textContent = "Saved";
+    $(".actions [data-share]").addEventListener("click", () => {
+      const u = `${location.origin}/v/${v.vid}`;
+      if (navigator.share && matchMedia("(pointer: coarse)").matches) navigator.share({ url: u, title: v.title }).catch(() => {});
+      else copyLink(u);
+    });
+    $(".actions [data-more]").addEventListener("click", (e) => openWmenu(e.currentTarget));
+    // subscribe: optimistic, disabled while the request runs (it can take a while), reverted on error
+    const sb = $("#subBtn");
+    if (sb) sb.addEventListener("click", async () => {
+      const was = sb.textContent === "Subscribed", want = !was;
+      sb.textContent = want ? "Subscribed" : "Subscribe"; sb.classList.toggle("on", want); sb.disabled = true; sb.setAttribute("aria-busy", "true");
+      try {
+        if (want) await api(`/api/channel/${encodeURIComponent(v.channel_id)}/subscribe`, { method: "POST" });
+        else await api(`/api/subs/${encodeURIComponent(v.channel_id)}`, { method: "DELETE" });
+        toast(want ? `Subscribed to ${v.channel}` : `Unsubscribed from ${v.channel}`);
+      } catch (e) {
+        sb.textContent = was ? "Subscribed" : "Subscribe"; sb.classList.toggle("on", was);
+        toast(e && e.message && !/^HTTP|fetch/i.test(e.message) ? e.message : "Couldn't subscribe");
+      } finally { sb.disabled = false; sb.removeAttribute("aria-busy"); }
+    });
+    // description: inline expand on mouse windows, a sheet on touch / phones
+    const desc = $(".desc", wb);
+    const descSheet = () => {
+      const n = document.createElement("div"); n.className = "dsheet";
+      const ht = v.ht && v.ht.hn, y = v.upload_date;
+      n.innerHTML = `<h2>${esc(v.title || "")}</h2><div class="dstats">${v.views ? `<div><b>${esc(fmtViews(v.views).replace(/ views?$/, ""))}</b><span>views</span></div>` : ""}${y ? `<div><b>${y.slice(0, 4)}</b><span>${esc(fmtDate(y).replace(/, \d{4}$/, ""))}</span></div>` : ""}${ht && ht.recommenders > 0 ? `<div><b>${ht.recommenders}</b><span>HN recs</span></div>` : ""}</div><div class="desc open">${descInner(true)}</div>`;
+      sheet("Description", n);
+    };
+    const openDesc = () => { if (sheetMode()) { descSheet(); return; } desc.classList.add("open"); renderDm(true); fixMore(); stick(); };
+    const fixMore = () => { const db = $(".dbody", desc), dm = $(".dmore", desc); if (!dm) return; dm.hidden = desc.classList.contains("open") || !(db && db.scrollHeight > db.clientHeight + 1) && !$(".dx", desc); };
+    desc.addEventListener("click", (e) => {
+      if (e.target.closest("a, .ts, .dless")) { if (e.target.closest(".dless")) { e.stopPropagation(); desc.classList.remove("open"); renderDm(false); fixMore(); stick(); desc.scrollIntoView({ block: "nearest" }); } return; }
+      if (!desc.classList.contains("open") && !empty) openDesc();
+    });
+    const renderDm = (x) => { desc.querySelector(".dm").innerHTML = `${esc([v.views ? fmtViews(v.views) : "", v.upload_date ? (x ? fmtDate(v.upload_date) : dateAgo(v.upload_date)) : ""].filter(Boolean).join(" · "))}${tags.length ? ` <span class="dtags">${tags.slice(0, 3).map(tagLink).join(" ")}</span>` : ""}`; };
+    desc.addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && e.target === desc && !desc.classList.contains("open") && !empty) { e.preventDefault(); openDesc(); } });
+    requestAnimationFrame(fixMore);
+    $(".dline", wb).addEventListener("click", descSheet);
+    // chat: created once, never moved; a collapsed teaser on narrow windows
+    const wc = $(".wchat", wb);
+    const cb = chatBox({
+      kind: "video", vid: v.vid, title: "Ask about this video", messages: v.chat,
+      intro: "Ask for a summary, check a claim, or say “more like this” to tune your feed. I read the transcript and the HN comments.",
+      suggestions: ["Summarize this in 5 bullets", "Strongest and weakest argument?", "Is it worth watching? Which parts?", "Show me more like this"],
+    });
+    cb.classList.add("flat"); wc.insertBefore(cb, $(".wchat-x", wc));
+    $(".wchat-t", wc).addEventListener("click", () => { wc.classList.remove("collapsed"); stick(); const ta = $("textarea", cb); if (ta && !sheetMode()) ta.focus(); });
+    $(".wchat-x", wc).addEventListener("click", () => { wc.classList.add("collapsed"); stick(); });
+    const ta = $("textarea", cb);
+    const keepTa = () => {  // phones: the textarea stays between the sticky player and the keyboard
+      if (document.activeElement !== ta) return;
+      const vv = window.visualViewport, r = ta.getBoundingClientRect(), pb = $("#player").getBoundingClientRect().bottom;
+      const bottom = vv ? vv.offsetTop + vv.height : innerHeight;
+      if (r.bottom > bottom - 8) window.scrollBy(0, r.bottom - (bottom - 8));
+      else if (isPhoneW() && r.top < pb + 8) window.scrollBy(0, r.top - (pb + 8));
+    };
+    ta.addEventListener("focus", () => setTimeout(keepTa, 300));
+    if (window.visualViewport) { visualViewport.addEventListener("resize", keepTa); visualViewport.addEventListener("scroll", keepTa); }
+    // HN comments: inline list (wide / mouse), teaser + sheet (touch)
+    const wcm = $(".wcm", wb);
+    if (wcm) {
+      const full = $(".wcm-full", wcm), list = $(".cms", wcm);
+      const clampCheck = () => { for (const c of $$(".cm", list)) { const t = $(".cmt", c), m = $(".cmore", c); if (!c.classList.contains("open")) m.hidden = !(t.scrollHeight > t.clientHeight + 1); } };
+      list.addEventListener("click", (e) => { const m = e.target.closest(".cmore"); if (!m) return; const c = m.closest(".cm"); c.classList.toggle("open"); m.textContent = c.classList.contains("open") ? "Show less" : "Read more"; stick(); });
+      $(".sortp", wcm).addEventListener("click", (e) => {
+        const b = e.target.closest("[data-sort]"); if (!b) return;
+        $$(".sortp .pill", wcm).forEach((x) => x.classList.toggle("on", x === b));
+        const items = b.dataset.sort === "new" ? [...top].sort((a, b2) => String(b2.month || "").localeCompare(String(a.month || ""))) : top;
+        list.innerHTML = items.map(cmHTML).join(""); clampCheck();
+      });
+      $(".wcm-t", wcm).addEventListener("click", () => {
+        if (!sheetMode()) { wcm.classList.add("open"); clampCheck(); stick(); return; }
+        const home = document.createComment("wcm");
+        full.replaceWith(home);
+        sheet(`Comments ${top.length}`, full, () => home.replaceWith(full));
+        requestAnimationFrame(clampCheck);
+      });
+      requestAnimationFrame(clampCheck);
+    }
+    if ($("#dRetry")) $("#dRetry").addEventListener("click", async (e) => {
+      e.target.disabled = true;
+      try { const d = await api(`/api/video/${encodeURIComponent(vid)}`); failMsg = null; fill(d); } catch (er) { e.target.disabled = false; toast("Still couldn't load the details"); }
+    });
+  };
+
+  if (failMsg) { renderBody(); renderSide(); if (!alive()) return; if (sameAudio() && !P.queue.length) P.fill(); stick(); }
+  else fill(v);
 }
 
 /* ---------- history ---------- */
