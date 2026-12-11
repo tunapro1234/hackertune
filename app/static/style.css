@@ -200,7 +200,6 @@ a.step:hover { background: var(--line); }
 .player .tapplay .pc svg { width: 30px; height: 30px; fill: #fff; }
 .player .tapplay .rbar { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: rgba(255,255,255,.35); }
 .player .tapplay .rbar i { display: block; height: 100%; background: var(--accent); }
-.player .tapplay .pt { position: relative; font-size: 12.5px; font-weight: 550; background: rgba(0,0,0,.55); padding: 4px 11px; border-radius: 999px; backdrop-filter: blur(6px); }
 .player .audio-cover .btn { background: #fff; color: #111; border-color: #fff; }
 .player .audio-cover b { display: block; font-size: 18px; margin-bottom: 6px; }
 .resume { font-size: 13.5px; color: var(--ink3); margin: 10px 0 0; }
@@ -212,13 +211,6 @@ a.step:hover { background: var(--line); }
 .hl { list-style: none; padding: 0; margin: 6px 0 0; }
 .hl li { padding: 6px 0; border-top: 1px solid var(--line); font-size: 14px; }
 .ts { color: var(--link); cursor: pointer; font-variant-numeric: tabular-nums; font-weight: 500; border: 0; background: none; padding: 0; }
-.mention { border-left: 2px solid var(--line); padding: 2px 0 2px 14px; margin: 0 0 18px; font-size: 14.5px; line-height: 1.6; }
-.mention.strong_rec { border-color: var(--line2); }
-.mention.critical { border-color: var(--bad); }
-.mention .who { font-size: 13px; color: var(--ink3); margin-bottom: 3px; }
-.sectitle { font-size: 16px; font-weight: 600; margin: 28px 0 14px; }
-.toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--ink3); cursor: pointer; }
-.toggle input { accent-color: var(--accent); width: 15px; height: 15px; }
 
 /* ---------- chat ---------- */
 .chat { display: flex; flex-direction: column; background: var(--surface); border-radius: 12px; max-height: 70vh; min-height: 320px; margin-bottom: 16px; overflow: hidden; }
@@ -296,7 +288,6 @@ th { color: var(--ink3); font-weight: 400; font-size: 13px; border-top: 0; }
 .tabs { display: flex; gap: 8px; margin-bottom: 20px; flex-wrap: wrap; }
 .copy { font-family: var(--mono); font-size: 12.5px; background: var(--surface); border: 0; border-radius: var(--r); padding: 8px 10px; overflow-wrap: anywhere; user-select: all; }
 .prose a, .panel a:not(.btn):not(.thumb):not(.evrow), .lead a { color: var(--link); }
-.panel .mention .who a:not(.btn) { color: inherit; text-decoration: underline; text-decoration-color: var(--line2); text-underline-offset: 3px; }
 #chatMobile .chat { margin: 24px 0 28px; }
 .prose p { line-height: 1.65; }
 .cats { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px 32px; }
@@ -444,7 +435,7 @@ th { color: var(--ink3); font-weight: 400; font-size: 13px; border-top: 0; }
 }
 
 /* ---------- proxy player controls (mountControls in app.js): YouTube-like layer over the muted picture ---------- */
-.player { --cxa: var(--accent); }
+.player, .cx-menu { --cxa: var(--accent); }  /* (the touch settings sheet lives in <body>) */
 .player.cx-on .theatre-btn { display: none !important; }
 .player.cx-on video#ytp { pointer-events: none; }
 video.owncc::cue { color: transparent; background: transparent; text-shadow: none; }
@@ -564,6 +555,7 @@ video.owncc::cue { color: transparent; background: transparent; text-shadow: non
 .cx-hdb { display: inline-block; vertical-align: super; margin-left: 3px; font-size: 9px; font-weight: 700; line-height: 1; padding: 1px 2px; border-radius: 2px; background: var(--cxa); color: #fff; }
 .cx-hdg { position: absolute; top: 10px; right: 7px; font-size: 7.5px; font-weight: 800; line-height: 1; padding: 1px 2px; border-radius: 2px; background: var(--cxa); color: #fff; letter-spacing: .02em; pointer-events: none; }
 .player.cx-touch .cx-hdg { top: 8px; right: 5px; }
+.cx-gear:not(.hd) .cx-hdg { display: none; }
 .cx-mi.hd { font-weight: 600; border-bottom: 1px solid rgba(255,255,255,.14); margin-bottom: 6px; height: 46px; }
 .cx-mi.opt { gap: 10px; }
 .cx-mi .ck { width: 22px; height: 22px; flex: none; }
@@ -649,13 +641,14 @@ video.owncc::cue { color: transparent; background: transparent; text-shadow: non
    watch page v2 + mini player
    z-index stack (all in the root stacking context; .watch/.wmain/main never create one):
      1-6 player internals · 20 phone sticky player · 22 mini · 24 drawer scrim · 25 side drawer · 30 .top header
-     39 sheet scrim · 40 sheets · 90 iPhone pseudo-fullscreen player · 91 touch settings scrim · 92 touch settings sheet
+     39 sheet scrim · 40 sheets · 90 full-screen player · 91 touch settings scrim · 92 touch settings sheet
      100 toast
    ===================================================================== */
-:root { --wgap: 24px; --r-pill: 18px; --r-card: 12px; --mini-h: 64px; --mini-card-w: 400px; }
+:root { --wgap: 24px; --r-pill: 18px; --r-card: 12px; --mini-h: 64px; --mini-card-w: clamp(260px, 28vw, 400px); }
+/* short windows: the card (16:9 picture + 64 px text) stays under about 30% of the height */
+@media (max-height: 800px) { :root { --mini-card-w: clamp(240px, min(28vw, (30vh - 64px) * 16 / 9), 400px); } }
 @media (max-width: 640px) { :root { --mini-h: 60px; } }
 #toast { z-index: 100; }
-.scrim { z-index: 24; }
 .cm, .desc, .chat .msg, .cx-end b, .rel .t, #miniTitle { overflow-wrap: anywhere; }
 
 /* ---------- pills ---------- */
@@ -760,9 +753,10 @@ body.watching main { padding: calc(var(--top) + 24px) 24px 24px; }
 .desc .hl li { border-color: var(--line2); }
 .desc .score { font-size: 20px; font-weight: 650; }
 .desc .evalhead { gap: 10px; margin-bottom: 4px; }
-.chaps { display: flex; flex-direction: column; gap: 2px; }
-.chaps .chap { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; text-align: left; color: var(--ink); padding: 6px 0; font-weight: 500; }
-.chaps .chap span:last-child { color: var(--link); font-variant-numeric: tabular-nums; }
+/* time first, then the title, in two aligned columns (like YouTube's description chapter list) */
+.chaps { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; row-gap: 2px; max-width: 560px; }
+.chaps .chap { grid-column: 1 / -1; display: grid; grid-template-columns: 64px minmax(0, 1fr); grid-template-columns: subgrid; align-items: center; text-align: left; color: var(--ink); padding: 6px 0; font-weight: 500; }
+.chaps .chap span { color: var(--link); font-variant-numeric: tabular-nums; }
 .ts { position: relative; }
 .dfail { margin-top: 12px; font-size: 14px; color: var(--ink2); display: flex; align-items: center; gap: 12px; }
 
@@ -845,6 +839,8 @@ body.watching main { padding: calc(var(--top) + 24px) 24px 24px; }
 .sw input:focus-visible + i { outline: 2px solid var(--accent); outline-offset: 2px; }
 .rel { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 8px; margin-bottom: 8px; height: 94px; color: inherit; }
 .rel .thumb { position: relative; display: block; border-radius: 8px; overflow: hidden; background: var(--surface); aspect-ratio: 16/9; }
+.rel .wtag { position: absolute; left: 6px; top: 6px; z-index: 1; padding: 1px 6px; border-radius: 4px; background: rgba(0,0,0,.72); color: #fff; font-size: 11.5px; font-weight: 600; letter-spacing: .02em; }
+.rel.watched .thumb img { opacity: .72; }
 .rel .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; transition: opacity .15s; }
 .rel:hover .thumb img { opacity: .9; }
 .rel .rt { min-width: 0; }
@@ -871,7 +867,7 @@ body.watching main { padding: calc(var(--top) + 24px) 24px 24px; }
 .cx-resumed { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 6; background: rgba(28,28,28,.9); color: #fff; font-size: 13px; padding: 6px 14px; border-radius: 16px; white-space: nowrap; margin: 0; }
 .cx-resumed .ts { color: #fff; text-decoration: underline; font-weight: 600; }
 .cx-picstall { position: absolute; top: 12px; left: 12px; z-index: 4; display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px; border-radius: 14px; background: rgba(0,0,0,.6); color: #fff; font-size: 12.5px; pointer-events: none; }
-.cx-picstall[hidden] { display: none; }
+.cx-picstall[hidden], .player.cx-buffering .cx-picstall { display: none; }
 .player.cx-fs .cx-picstall, .player.cx-pfs .cx-picstall { top: calc(env(safe-area-inset-top) + 64px); left: max(16px, env(safe-area-inset-left)); }
 .cx-picstall i { width: 12px; height: 12px; border-radius: 50%; border: 2px solid rgba(255,255,255,.35); border-top-color: #fff; animation: spin .9s linear infinite; }
 .cx-err { position: absolute; inset: 0; z-index: 6; background: #000; display: grid; place-items: center; text-align: center; color: #fff; padding: 16px; }
@@ -903,7 +899,8 @@ body.watching main { padding: calc(var(--top) + 24px) 24px 24px; }
 .player.cx-ended .cx-top .cx-topr > :not(.cx-auto), .player.cx-ended .cx-picstall, .player.cx-ended .cx-hint, .player.cx-ended .cx-mid { display: none !important; }
 /* the end screen's bar: play/replay, time, full screen (like YouTube) */
 .player.cx-ended .cx-row > :not(.cx-play):not(.cx-time):not(.cx-sp):not(.cx-fsb):not(.cx-auto) { display: none !important; }
-.player.cx-touch .cx-end { padding: 10px 12px 56px; }
+.player.cx-touch .cx-end { padding: 10px 12px 56px; background: rgba(0,0,0,.9); }
+.player.cx-touch .cx-eghd { padding-right: 48px; }  /* Replay sits left of the autoplay switch in the top-right row */
 .player.cx-error .cx-mid, .player.cx-error .cx-spin { display: none !important; }
 .cx-scrim { z-index: 91 !important; }
 .cx-menu.sheet { z-index: 92 !important; }
@@ -925,6 +922,7 @@ html.sheet-open, html.sheet-open body { overflow: hidden; }
 .dstats b { font-size: 18px; font-weight: 650; }
 .dstats span { font-size: 12.5px; color: var(--ink3); }
 .bsheet .chaps .chap { padding: 10px 0; }
+.bsheet .sheet-bd:focus { outline: none; }
 .bsheet .wcm-full { padding-top: 12px; }
 .bsheet .wcm-hd h2 { font-size: 16px; }
 @media (pointer: coarse) and (min-width: 641px) {
@@ -1089,13 +1087,14 @@ body.mini-on #toast { bottom: calc(var(--mini-h) + 16px + env(safe-area-inset-bo
 .cx-tile .cx-nplay { opacity: 0; transition: opacity .15s; }
 .cx-tile:hover .cx-nplay, .cx-tile:focus-visible .cx-nplay { opacity: 1; }
 .cx-tile:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
-.cx-tt { position: absolute; left: 0; right: 0; bottom: 0; padding: 28px 10px 8px; display: flex; flex-direction: column; gap: 2px; pointer-events: none; background: linear-gradient(rgba(0,0,0,0), rgba(0,0,0,.6) 35%, rgba(0,0,0,.88)); }
+.cx-tt { position: absolute; left: 0; right: 0; bottom: 0; padding: 26px 10px 8px; display: flex; flex-direction: column; gap: 2px; pointer-events: none; background: linear-gradient(rgba(0,0,0,0), rgba(0,0,0,.82) 20px, rgba(0,0,0,.9)); }
+.player.cx-touch .cx-tile .cx-nplay { display: none; }
 .cx-tt b { font-size: 13px; font-weight: 600; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .cx-tt span { font-size: 12px; color: rgba(255,255,255,.75); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @container (max-height: 469px) { .cx-tile:nth-child(n+4) { display: none; } }
 @container (max-width: 559px) { .cx-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } .cx-tile:nth-child(n+5) { display: none; } }
 @container (max-width: 559px) and (max-height: 469px) { .cx-tile:nth-child(n+3) { display: none; } }
-@container (max-height: 260px) { .cx-eghd { font-size: 13px; } .cx-tt { padding: 18px 8px 6px; } .cx-tt b { font-size: 12px; -webkit-line-clamp: 2; } .cx-tt span { display: none; } }
+@container (max-height: 260px) { .cx-eghd { font-size: 13px; } .cx-tt { padding: 16px 8px 6px; background: linear-gradient(rgba(0,0,0,0), rgba(0,0,0,.82) 12px, rgba(0,0,0,.9)); } .cx-tt b { font-size: 12px; -webkit-line-clamp: 2; } .cx-tt span { display: none; } }
 
 /* before play (desktop): the poster's play button stays on top, the bar shows on hover (0:00 / length, volume, settings) */
 .player:has(> .tapplay):not(.cx-touch) .cx { z-index: 6; pointer-events: none; }
@@ -1106,8 +1105,10 @@ body.mini-on #toast { bottom: calc(var(--mini-h) + 16px + env(safe-area-inset-bo
 
 /* phones: the scrubber knob shows with the control layer */
 .player.cx-touch:not(.cx-idle) .cx-knob { transform: scale(1); }
-/* iPhone pseudo-fullscreen: declared last so it wins over the phone sticky player and the landscape rule */
+/* full screen (the CSS layout; <html> is the fullscreen element where the browser allows it): declared last so it wins over the phone sticky player and the landscape rule */
 .player.cx-pfs { position: fixed !important; inset: 0 !important; z-index: 90 !important; width: 100vw !important; height: 100dvh !important; aspect-ratio: auto !important; border-radius: 0 !important; margin: 0 !important; box-shadow: none !important; clip-path: none !important; }
 html.pfs, html.pfs body { overflow: hidden; }
+/* the sticky columns are stacking contexts: unstick them so the full-screen player (z 90) is above the header and Up next */
+html.pfs .wmain, html.pfs .wside, html.pfs .wbody { position: static !important; }
 .player.cx-pfs .cx-top { padding-top: env(safe-area-inset-top); padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(4px, env(safe-area-inset-right)); }
 .player.cx-pfs .cx-bot { padding-bottom: env(safe-area-inset-bottom); }

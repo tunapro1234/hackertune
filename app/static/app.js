@@ -70,8 +70,6 @@ const localPos = {
 };
 const yimg = (u) => ytBlocked && u ? `/api/img?u=${encodeURIComponent(u)}` : u;
 const thumbUrl = (vid) => yimg(`https://i.ytimg.com/vi/${vid}/hqdefault.jpg`);
-/* the player poster: the sharpest size YouTube has. Through our proxy a missing size is a bare 404, so its layer stays
-   empty and the next one shows (YouTube itself answers with a grey placeholder image: plain hqdefault there). */
 /* the big poster: the largest size that exists, probed one at a time (a layered background fetches every layer);
    elements carry data-poster and get the picture when the probe ends */
 const posterBest = new Map();
@@ -188,7 +186,8 @@ let cleanup = null, navSeq = 0, lastPathKey = null;
 const pathVid = () => (location.pathname.match(/^\/v\/([A-Za-z0-9_-]{11})/) || [])[1] || null;
 async function route() {
   const my = ++navSeq, pop = navPop; navPop = false;
-  if (cleanup) { try { cleanup(); } catch (e) {} cleanup = null; }
+  if (cleanup) { if (location.pathname.startsWith("/v/")) P._keepFs = fsKeep(); try { cleanup(); } catch (e) {} cleanup = null; }
+  if (!location.pathname.startsWith("/v/")) dropFs();
   closePop(); closeSheet(true);
   if (ALIAS[location.pathname]) history.replaceState({}, "", ALIAS[location.pathname] + location.search + location.hash);
   if (location.hash === "#sheet") history.replaceState({}, "", location.pathname + location.search);  // a stale sheet entry
@@ -216,7 +215,7 @@ async function route() {
     else if (p === "/about") await pageAbout();
     else main.innerHTML = `<div class="empty">Page not found. <a href="/" data-link>Back to the feed</a></div>`;
   } catch (e) {
-    if (my === navSeq) main.innerHTML = `<div class="empty">Something went wrong: ${esc(e.message)}</div>`;
+    if (my === navSeq) { dropFs(); main.innerHTML = `<div class="empty">Something went wrong: ${esc(e.message)}</div>`; }
   }
 }
 
@@ -515,7 +514,8 @@ function sendProgress(vid, body, beacon) {
     h("seekbackward", (d) => P.seek(a.currentTime - ((d && d.seekOffset) || 10)));
     h("seekforward", (d) => P.seek(a.currentTime + ((d && d.seekOffset) || 10)));
     h("seekto", (d) => { P.seek(d.seekTime); P.pos(); });
-    h("nexttrack", () => P.next());
+    // a watch page on screen moves itself to the next video (handoff: no stale page, no mini card flash, full screen kept)
+    h("nexttrack", () => { if (!(document.visibilityState === "visible" && P.nextHook && P.nextHook())) P.next(); });
     h("previoustrack", () => P.seek(0));
   }
   document.addEventListener("visibilitychange", () => {
@@ -542,13 +542,25 @@ function canHandoff(vid, a) {
   if (!ytBlocked) return false;
   return !(P.cur && P.cur.vid === vid);
 }
+/* full screen across a video change: handoff/route note it here before the old page's cleanup; the next mountControls
+   takes it over (P._keepFs = "real": <html> is element-fullscreen; "pseudo": the CSS layout only) */
+const fsEl = () => document.fullscreenElement || document.webkitFullscreenElement;
+const exitFs = () => { try { const r = (document.exitFullscreen || document.webkitExitFullscreen).call(document); if (r && r.catch) r.catch(() => {}); } catch (e) {} };
+const fsKeep = () => (document.documentElement.classList.contains("pfs") ? (fsEl() ? "real" : "pseudo") : null);
+function dropFs() {
+  P._keepFs = null;
+  if (!document.documentElement.classList.contains("pfs")) return;
+  document.documentElement.classList.remove("pfs");
+  if (fsEl() === document.documentElement) exitFs();
+}
 function handoff(vi, start, o = {}) {
+  P._keepFs = fsKeep();
   if (cleanup) { try { cleanup(); } catch (e) {} cleanup = null; }
   P._handoff = vi.vid;
   P.withVideo = vi.vid;
   P.quietOnce = true;
   const pr = o.viaNext ? P.next(o.auto) : P.play({ vid: vi.vid, title: vi.title, channel: vi.channel, duration: vi.duration }, start || 0, [], o.auto === true);
-  if (!P.cur) { P._handoff = null; return; }
+  if (!P.cur) { P._handoff = null; dropFs(); return; }
   P._clickStart = { vid: P.cur.vid, rejected: false, start: start || 0 };
   const cs = P._clickStart;
   if (pr) pr.catch(() => { if (P._clickStart === cs) { cs.rejected = true; if (P._handoff === cs.vid) P._handoff = null; document.dispatchEvent(new CustomEvent("ht:startfail")); } });
@@ -570,12 +582,14 @@ function sheet(title, node, onClose) {
   closeSheet(true);
   sheetTop();
   const scrim = document.createElement("div"); scrim.className = "sheet-scrim";
-  const el = document.createElement("div"); el.className = "bsheet"; el.setAttribute("role", "dialog"); el.setAttribute("aria-label", title);
+  const el = document.createElement("div"); el.className = "bsheet"; el.setAttribute("role", "dialog"); el.setAttribute("aria-modal", "true"); el.setAttribute("aria-label", title);
   el.innerHTML = `<div class="sheet-hd"><b>${esc(title)}</b><button class="ib sheet-x" aria-label="Close">${I.close}</button></div><div class="sheet-bd"></div>`;
   el.querySelector(".sheet-bd").appendChild(node);
   document.body.append(scrim, el);
   document.documentElement.classList.add("sheet-open");
-  sheetEl = { el, scrim, onClose };
+  sheetEl = { el, scrim, onClose, back: document.activeElement };
+  const bd = el.querySelector(".sheet-bd"); bd.tabIndex = -1;  // focus in the sheet: Space / arrows scroll it, not the player behind
+  try { bd.focus({ preventScroll: true }); } catch (e) {}
   const close = () => closeSheet(false, true);
   scrim.addEventListener("click", close);
   el.querySelector(".sheet-x").addEventListener("click", close);
@@ -592,6 +606,7 @@ function closeSheet(fromRoute, byUser) {
   try { if (s.onClose) s.onClose(); } catch (e) {}
   s.el.remove(); s.scrim.remove();
   document.documentElement.classList.remove("sheet-open");
+  if (!fromRoute && s.back && s.back !== document.body && document.body.contains(s.back)) try { s.back.focus({ preventScroll: true }); } catch (e) {}
   if (byUser && location.hash === "#sheet") history.back();
 }
 window.addEventListener("hashchange", () => { if (location.hash !== "#sheet") closeSheet(false); });
@@ -1081,7 +1096,7 @@ function mountControls(o) {
   const scrim = document.createElement("div"); scrim.className = "cx-scrim"; scrim.hidden = true;
   // touch: a bottom sheet over everything (header, pseudo-fullscreen), so it lives in <body>; inside #player only
   // while #player is the element-fullscreen element (only that subtree renders then)
-  const menuHome = () => (touch && (document.fullscreenElement || document.webkitFullscreenElement) !== pl ? document.body : pl);
+  const menuHome = () => (touch ? document.body : pl);
   const placeMenu = () => { const h = menuHome(); if (menu.parentNode !== h) h.append(scrim, menu); };
   placeMenu();
   pl.classList.add("cx-on"); if (touch) pl.classList.add("cx-touch");
@@ -1139,7 +1154,7 @@ function mountControls(o) {
   const setVol = (x, muted) => {
     x = Math.max(0, Math.min(1, x));
     P.a.volume = x; P.a.muted = P.userMuted = muted != null ? muted : x === 0;
-    if (x > 0) ls.set("vol", x);
+    if (x > 0 && !vdrag) ls.set("vol", x);  // a drag saves once, at its end (Unmute after a drag to 0 restores the level before it)
     renderVol();
   };
   const volIcon = () => (P.a.muted || P.a.volume === 0 ? "volOff" : P.a.volume < 0.5 ? "volLo" : "volHi");
@@ -1154,24 +1169,35 @@ function mountControls(o) {
   };
   const autoOn = () => ls.get("autonext", true);
 
-  const fsEl = () => document.fullscreenElement || document.webkitFullscreenElement;
-  const setPfs = (on) => {  // iPhone: the player fills the screen with CSS; our controls, our sound
+  /* Full screen = the player fills the viewport with CSS (.cx-pfs). Where the browser allows it, <html> also goes
+     element-fullscreen: <html> outlives the move to the next video (handoff rebuilds #player), so autoplay, Next and
+     Previous stay full screen like YouTube. The iPhone has no element fullscreen: the CSS layout alone. */
+  const root = document.documentElement;
+  let realFs = false;
+  const setPfs = (on, quiet) => {
     if (pl.classList.contains("cx-pfs") === on) return;
-    pl.classList.toggle("cx-pfs", on); document.documentElement.classList.toggle("pfs", on);
-    document.dispatchEvent(new CustomEvent("ht:fs", { detail: { on } }));
+    pl.classList.toggle("cx-pfs", on); root.classList.toggle("pfs", on);
+    if (!on) realFs = false;
+    if (!quiet) document.dispatchEvent(new CustomEvent("ht:fs", { detail: { on } }));  // track.js: pseudo fs (real fs logs itself)
     renderFs(); show();
   };
-  const canFs = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled) && !!(pl.requestFullscreen || pl.webkitRequestFullscreen);
+  const canFs = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled) && !!(root.requestFullscreen || root.webkitRequestFullscreen);
   const toggleFs = () => {
-    if (fsEl()) { const x = document.exitFullscreen || document.webkitExitFullscreen; if (x) { const r = x.call(document); if (r && r.catch) r.catch(() => {}); } return; }
+    if (fsEl()) { exitFs(); return; }  // onFs drops the layout
     if (canFs) {
-      const r = (pl.requestFullscreen || pl.webkitRequestFullscreen).call(pl, { navigationUI: "hide" });
+      realFs = true; setPfs(true, true);
+      const r = (root.requestFullscreen || root.webkitRequestFullscreen).call(root, { navigationUI: "hide" });
       const lock = () => { try { if (touch && screen.orientation && screen.orientation.lock && (vd.videoWidth || 16) >= (vd.videoHeight || 9)) screen.orientation.lock("landscape").catch(() => {}); } catch (e) {} };
-      if (r && r.then) r.then(lock, () => {}); else lock();
+      const failed = () => { if (!fsEl() && realFs) setPfs(false, true); };
+      if (r && r.then) r.then(lock, failed); else { lock(); setTimeout(failed, 1000); }
       return;
     }
     setPfs(!pl.classList.contains("cx-pfs"));
   };
+  // the previous video's player was full screen (handoff): this one takes the screen over, with no flash and no new event
+  { const keep = P._keepFs; P._keepFs = null;
+    if (keep && (keep === "pseudo" || fsEl() === root)) { pl.classList.add("cx-pfs"); root.classList.add("pfs"); realFs = keep === "real"; }
+    else if (keep) { pl.classList.remove("cx-pfs"); dropFs(); } }
   const pipNow = () => document.pictureInPictureElement === vd || vd.webkitPresentationMode === "picture-in-picture";
   const togglePip = () => {
     try {
@@ -1254,7 +1280,7 @@ function mountControls(o) {
   }
   function renderAuto() { for (const b of E.auto) { const on = autoOn(), cb = b.querySelector("input"); if (cb && cb.checked !== on) cb.checked = on; b.classList.toggle("on", on); b.dataset.tip = `Autoplay is ${on ? "on" : "off"}`; b.querySelector("b").innerHTML = pIcon(on ? "play" : "pause"); } }
   function renderFs() {
-    const on = fsEl() === pl || pl.classList.contains("cx-pfs");
+    const on = pl.classList.contains("cx-pfs");
     pl.classList.toggle("cx-fs", on);
     for (const b of E.fs) { b.innerHTML = pIcon(on ? "fsExit" : "fs"); const l = K(on ? "Exit full screen (f)" : "Full screen (f)"); b.setAttribute("aria-label", l); b.dataset.tip = l; }
   }
@@ -1328,7 +1354,7 @@ function mountControls(o) {
     const vAt = (e) => { const r = E.vs.querySelector(".cx-vt").getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); };
     E.vs.addEventListener("pointerdown", (e) => { e.preventDefault(); e.stopPropagation(); try { E.vs.setPointerCapture(e.pointerId); } catch (x) {} vdrag = true; E.vol.classList.add("drag"); setVol(vAt(e)); });
     E.vs.addEventListener("pointermove", (e) => { if (vdrag) setVol(vAt(e)); });
-    const vend = () => { vdrag = false; E.vol.classList.remove("drag"); };
+    const vend = () => { if (!vdrag) return; vdrag = false; E.vol.classList.remove("drag"); if (P.a.volume > 0 && !P.a.muted) ls.set("vol", P.a.volume); };
     E.vs.addEventListener("pointerup", vend); E.vs.addEventListener("pointercancel", vend);
     E.vs.addEventListener("wheel", (e) => { e.preventDefault(); setVol(P.a.volume + (e.deltaY < 0 ? 0.05 : -0.05), false); }, { passive: false });
   }
@@ -1340,7 +1366,8 @@ function mountControls(o) {
     if (page === "main") {
       rows.push(`<button type="button" class="cx-mi" data-go="cc">${pIcon("cc")}<span>Subtitles/CC</span><span class="v">${!ccOk() ? "Unavailable" : ccOn() ? "On" : "Off"}${ccOk() ? pIcon("chevR") : ""}</span></button>`);
       rows.push(`<button type="button" class="cx-mi" data-go="speed">${pIcon("speed")}<span>Playback speed</span><span class="v">${rateName(r)}${pIcon("chevR")}</span></button>`);
-      rows.push(`<div class="cx-mi static">${pIcon("hd")}<span>Quality</span><span class="v">720p<sup class="cx-hdb">HD</sup></span></div>`);
+      const h = vd.videoHeight;
+      rows.push(`<div class="cx-mi static">${pIcon("hd")}<span>Quality</span><span class="v">${h ? `${h}p${h >= 720 ? `<sup class="cx-hdb">HD</sup>` : ""}` : "Auto"}</span></div>`);
     } else {
       rows.push(`<button type="button" class="cx-mi hd" data-go="main">${pIcon("chevL")}<span>${page === "speed" ? "Playback speed" : "Subtitles/CC"}</span></button>`);
       const opts = page === "speed" ? RATES.map((x) => [x, rateName(x), x === r]) : [[0, "Off", !ccOn()], [1, "On", ccOn()]];
@@ -1514,6 +1541,7 @@ function mountControls(o) {
   }
   function stopCountdown() { clearInterval(endT); endT = null; }
   function hideEnd() { stopCountdown(); if (!E.end.hidden) { E.end.hidden = true; E.end.innerHTML = ""; } pl.classList.remove("cx-ended"); }
+  P.nextHook = () => { if (!hyb() || !document.body.contains(pl) || !nextItem()) return false; hideEnd(); o.next(false); return true; };
   P.endHook = () => {
     if (!hyb() || document.visibilityState !== "visible" || !document.body.contains(pl)) return false;
     showEnd(autoOn() && !!nextItem());
@@ -1528,6 +1556,7 @@ function mountControls(o) {
   /* ---- keyboard (like YouTube; not while typing) ---- */
   const onKey = (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || !document.body.contains(pl)) return;
+    if (sheetEl) return;  // a bottom sheet (description, comments) is modal: its keys scroll it (Escape closes it)
     const tg = e.target, k = e.key, inPl = !!tg && pl.contains(tg);
     const sw = inPl && tg.matches && tg.matches("input[type=checkbox]");  // the autoplay switch: Space/Enter toggle it, the other keys work
     if (tg && tg.closest && tg.closest("input, textarea, select, [contenteditable=''], [contenteditable='true']") && !sw) return;
@@ -1535,18 +1564,19 @@ function mountControls(o) {
     if (k === "Enter" && inPl) return;
     // Space on a focused control presses it (Mute, CC, Settings...), like any button; on the picture it plays/pauses
     if (k === " " && inPl && tg.closest && tg.closest("button, [role=button]")) return;
+    if (k === " " && inPl && tg.closest && tg.closest("a[href]")) { e.preventDefault(); tg.closest("a[href]").click(); return; }  // end-screen tiles open
     if (E.vs && tg === E.vs && /^Arrow(Left|Right|Up|Down)$/.test(k)) {  // the focused volume slider: arrows change the volume
       const x = Math.round((P.a.muted ? 0 : P.a.volume) * 100) + (k === "ArrowRight" || k === "ArrowUp" ? 5 : -5);
       setVol(x / 100, false); show(); e.preventDefault(); e.stopPropagation(); return;
     }
     let done = true;
-    if (k === "Escape") { if (menuPage) closeMenu(); else if (pl.classList.contains("cx-pfs")) setPfs(false); else done = false; }
+    if (k === "Escape") { if (menuPage) closeMenu(); else if (pl.classList.contains("cx-pfs") && !fsEl()) setPfs(false); else done = false; }
     else if (k === "k" || k === "K" || k === " ") toggle(true);
     else if (k === "j" || k === "J") seekBy(-10, 10);
     else if (k === "l" || k === "L") seekBy(10, 10);
     else if (k === "ArrowLeft") seekBy(-5, 5);
     else if (k === "ArrowRight") seekBy(5, 5);
-    else if ((k === "ArrowUp" || k === "ArrowDown") && (inPl || fsEl() === pl)) { const x = Math.round((P.a.muted ? 0 : P.a.volume) * 100) + (k === "ArrowUp" ? 5 : -5); setVol(x / 100, false); note(`${pIcon(volIcon())}${Math.max(0, Math.min(100, x))}%`); }
+    else if ((k === "ArrowUp" || k === "ArrowDown") && (inPl || pl.classList.contains("cx-pfs"))) { const x = Math.round((P.a.muted ? 0 : P.a.volume) * 100) + (k === "ArrowUp" ? 5 : -5); setVol(x / 100, false); note(`${pIcon(volIcon())}${Math.max(0, Math.min(100, x))}%`); }
     else if (k === "m" || k === "M") { toggleMute(); note(`${pIcon(volIcon())}${P.a.muted ? "Muted" : Math.round(P.a.volume * 100) + "%"}`); }
     else if (k === "f" || k === "F") toggleFs();
     else if ((k === "t" || k === "T") && !touch && !matchMedia("(max-width: 1000px)").matches) { o.theatre(); renderTh(); }
@@ -1568,12 +1598,15 @@ function mountControls(o) {
 
   /* ---- fullscreen / theatre / misc ---- */
   const onFs = () => {
+    if (!fsEl() && realFs) setPfs(false, true);  // Esc / the browser left full screen
     renderFs(); show();
     if (!fsEl()) { try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch (e) {} }
   };
   document.addEventListener("fullscreenchange", onFs); document.addEventListener("webkitfullscreenchange", onFs);
   const vol0 = ls.get("vol", null); if (typeof vol0 === "number" && vol0 > 0 && vol0 <= 1) P.a.volume = vol0;
-  renderVol(); renderCC(); renderAuto(); renderFs(); renderTh(); drawGaps(); render();
+  const renderHd = () => { for (const b of E.gear) b.classList.toggle("hd", vd.videoHeight >= 720); };  // the HD badge only for 720p and up
+  vd.addEventListener("loadedmetadata", renderHd); vd.addEventListener("resize", renderHd);
+  renderVol(); renderCC(); renderAuto(); renderFs(); renderTh(); renderHd(); drawGaps(); render();
   const onAuto = (e) => {
     if (!e.target || e.target.id !== "autonext") return;
     renderAuto();
@@ -1601,14 +1634,16 @@ function mountControls(o) {
     scrubbing: () => !!scrub, theatre: renderTh,
     destroy() {
       cancelAnimationFrame(raf); clearInterval(tickIv); for (const k of MEV) P.a.removeEventListener(k, kick); clearInterval(prevIv); endHold(); stopCountdown(); closeMenu();
-      setPfs(false); menu.remove(); scrim.remove();
+      if (P._keepFs) pl.classList.remove("cx-pfs");  // the next video's player keeps the screen (html.pfs, <html> fullscreen)
+      else { const wasReal = realFs; setPfs(false, wasReal); if (wasReal && fsEl() === root) exitFs(); }
+      menu.remove(); scrim.remove();
       document.removeEventListener("ht:audioerr", onAErr); document.removeEventListener("visibilitychange", onHide); vd.removeEventListener("error", onVErr);
-      if (P.endHook) P.endHook = null;
+      vd.removeEventListener("loadedmetadata", renderHd); vd.removeEventListener("resize", renderHd);
+      P.endHook = null; P.nextHook = null;
       document.removeEventListener("keydown", onKey); document.removeEventListener("pointerdown", onDocDown, true);
       document.removeEventListener("fullscreenchange", onFs); document.removeEventListener("webkitfullscreenchange", onFs);
       document.removeEventListener("change", onAuto);
       P.a.removeEventListener("play", onAPlay); P.a.removeEventListener("seeking", onASeek); P.a.removeEventListener("pause", onAPause);
-      if (fsEl() === pl) { try { (document.exitFullscreen || document.webkitExitFullscreen).call(document); } catch (e) {} }
     },
   };
 }
@@ -1677,6 +1712,7 @@ async function pageWatch(vid, tParam, my = navSeq) {
   main.innerHTML = `<div class="watch${th0 ? " theatre" : ""}"><div class="wmain">${early
     ? playerHTML(vid, { tap: !sameAudio() && !csLive(), cs: csLive(), resume: pc.pos && pc.duration ? pc.pos / pc.duration : 0 })
     : `<div class="player skel" id="player"></div>`}<div class="wbody">${SKEL_BODY}</div></div><aside class="wside">${SKEL_SIDE}</aside></div>`;
+  if (P._keepFs) { if (early) $("#player").classList.add("cx-pfs", "cx-fs"); else dropFs(); }  // still full screen from the last video
   // the device's own resume point first (kept by P.flush): a tap right after a reload starts at the right second
   let earlyTap = false, pendingStart = tParam != null ? tParam : localPos.get(vid) || pc.pos || 0;
   const earlyPlay = () => {  // a tap before the details came: the sound starts in the tap (iOS rule)
@@ -1716,6 +1752,7 @@ async function pageWatch(vid, tParam, my = navSeq) {
     if (!alive()) return;
     if (e.gone) {
       if (sameAudio() && (P._handoff === vid || csLive())) P.stop();
+      dropFs();
       main.innerHTML = `<div class="empty gone"><b>This video isn't available</b><p><a class="pill" href="https://www.youtube.com/watch?v=${esc(vid)}" target="_blank" rel="noopener">${I.yt}Open on YouTube</a></p><p><a href="/" data-link>Back to the feed</a></p></div>`;
       return;
     }
@@ -1738,7 +1775,8 @@ async function pageWatch(vid, tParam, my = navSeq) {
     $("#player").outerHTML = playerHTML(v.vid, { tap: hybridOk && !sameAudio(), iframe: true });
   } else if (np) {
     if (sameAudio() && (P._handoff === vid || csLive() || earlyTap)) P.stop();
-    const pl0 = $("#player"); pl0.querySelectorAll(".tapplay,.cx-poster").forEach((x) => x.remove()); pl0.insertAdjacentHTML("beforeend", npHTML(vid));
+    dropFs();
+    const pl0 = $("#player"); pl0.classList.remove("cx-pfs", "cx-fs"); pl0.querySelectorAll(".tapplay,.cx-poster").forEach((x) => x.remove()); pl0.insertAdjacentHTML("beforeend", npHTML(vid));
   } else if (!earlyTap && !sameAudio() && !$("#tapPlay")) {  // a click start was rejected before we got here
     const pl0 = $("#player"); pl0.querySelectorAll(".cx-poster").forEach((x) => x.remove());
     pl0.insertAdjacentHTML("beforeend", tapHTML(vid, resumeAt && v.duration ? resumeAt / v.duration : 0));
@@ -1748,7 +1786,7 @@ async function pageWatch(vid, tParam, my = navSeq) {
 
   /* --- player: YouTube iframe (video) ⇄ <audio> (background) --- */
   let ytp = null, vSession = Math.random().toString(36).slice(2), vPlayed = 0, vLast = null, vTimer = null, vLastSent = Date.now(), vSentPos = resumeAt || 0;
-  let hybrid = false, ourSeek = 0, syncT = null, ytPauseAt = 0, wakeAt = 0, sysPauseAt = 0, userAt = 0, ctl = null;
+  let hybrid = false, ourSeek = 0, syncT = null, ytPauseAt = 0, wakeAt = 0, sysPauseAt = 0, ctl = null;
   let tightUntil = 0, stuckSince = 0, stuckTries = 0;  // lip sync: a closer match just after a start; a picture seek that hangs
   const native = () => ytp instanceof NativePlayer;
   const pipOn = () => native() && (document.pictureInPictureElement === ytp.v || ytp.v.webkitPresentationMode === "picture-in-picture");
@@ -1920,8 +1958,6 @@ async function pageWatch(vid, tParam, my = navSeq) {
     n.innerHTML = `Resumed at ${fmtDur(t)} · <button class="ts" data-t="0:00">Start over</button>`;
     $("#player").appendChild(n); setTimeout(() => n.remove(), 5000);
   };
-  const pl = $("#player");
-  for (const k of ["pointerdown", "pointerup", "touchstart", "touchmove", "touchend", "keydown", "wheel"]) pl.addEventListener(k, () => { userAt = Date.now(); }, { capture: true, passive: true });
 
   /* theatre mode (wide windows only): a CSS-only layout switch, the player node never moves. */
   const theatre = (on) => {
@@ -1932,7 +1968,11 @@ async function pageWatch(vid, tParam, my = navSeq) {
     if (ctl) ctl.theatre();
     stick();
   };
-  const onWide = () => { document.body.classList.toggle("theatre-on", wide.matches && $(".watch").classList.contains("theatre")); stick(); };
+  const onWide = () => {  // widened past 1000 px: the saved theatre choice comes back (a narrow render never set it)
+    if (wide.matches) theatre(!!ls.get("theatre", false));
+    else document.body.classList.remove("theatre-on");
+    stick();
+  };
   wide.addEventListener("change", onWide);
   if ($("#theatreBtn")) {
     $("#theatreBtn").setAttribute("aria-pressed", $(".watch").classList.contains("theatre"));
@@ -2005,9 +2045,11 @@ async function pageWatch(vid, tParam, my = navSeq) {
     renderBody(); renderSide(); stick();
   };
   const renderSide = () => {
+    // the same order Next / autoplay use (upNext skips what this session already played): the top card plays next
+    const seen = new Set((P.hist || []).map((h) => h.vid)), rels = [...upNext(v.related), ...v.related.filter((r) => seen.has(r.vid))];
     const sw = !ctl && !np && !proxy ? `<label class="sw"><input type="checkbox" id="autonext" role="switch" ${ls.get("autonext", true) ? "checked" : ""}><i></i>Autoplay</label>` : "";
     $(".wside").innerHTML = `<div class="upnext-hd"><span>Up next</span>${sw}</div>
-      <div id="rels">${v.related.length ? v.related.map((r) => `<a class="rel" href="/v/${r.vid}" data-link ${vattrs(r)}><span class="thumb">${thumb(r.vid)}${r.duration ? `<span class="dur">${fmtDur(r.duration)}</span>` : ""}${posOf(r) ? `<span class="prog"><i style="width:${(100 * posOf(r)) / (r.duration || r.dur)}%"></i></span>` : ""}</span><span class="rt"><span class="t">${esc(r.title)}</span><span class="m">${esc(r.channel || "")}</span><span class="m">${esc(metaLine(r))}</span><span class="m pm">${esc([r.channel, metaLine(r)].filter(Boolean).join(" · "))}</span></span></a>`).join("")
+      <div id="rels">${rels.length ? rels.map((r) => `<a class="rel${seen.has(r.vid) ? " watched" : ""}" href="/v/${r.vid}" data-link ${vattrs(r)}><span class="thumb">${thumb(r.vid)}${seen.has(r.vid) ? `<span class="wtag">Watched</span>` : ""}${r.duration ? `<span class="dur">${fmtDur(r.duration)}</span>` : ""}${posOf(r) ? `<span class="prog"><i style="width:${(100 * posOf(r)) / (r.duration || r.dur)}%"></i></span>` : ""}</span><span class="rt"><span class="t">${esc(r.title)}</span><span class="m">${esc(r.channel || "")}</span><span class="m">${esc(metaLine(r))}</span><span class="m pm">${esc([r.channel, metaLine(r)].filter(Boolean).join(" · "))}</span></span></a>`).join("")
         : `<p class="small muted">No related videos yet. <a href="/" data-link>Back to the feed</a></p>`}</div>`;
   };
   const renderBody = () => {
@@ -2018,9 +2060,12 @@ async function pageWatch(vid, tParam, my = navSeq) {
     const dmX = [views, v.upload_date ? fmtDate(v.upload_date) : ""].filter(Boolean).join(" · ");
     const body = [c.summary ? `<p class="dsum">${esc(c.summary)}</p>` : "", v.description ? `<div class="dtxt">${richText(v.description)}</div>` : ""].join("");
     const chapters = (v.chapters || []).filter((x) => x && x.title);
+    // the description already lists the chapters as timestamps (most do): no second copy
+    const dts = new Set(((v.description || "").match(/(?:\d{1,2}:)?\d{1,2}:\d{2}/g) || []).map((x) => x.split(":").reduce((a, n) => a * 60 + Number(n), 0)));
+    const chapInText = chapters.length > 1 && chapters.filter((x) => dts.has(Math.floor(x.start))).length >= 0.8 * chapters.length;
     const extra = [
       c.why ? `<p><b>${v.source === "ht" ? "Why HN loves it:" : "Why watch:"}</b> ${esc(c.why)}</p>` : "",
-      chapters.length ? `<div class="dsec"><h4>Chapters</h4><div class="chaps">${chapters.map((x) => `<button class="ts chap" data-t="${fmtTs(x.start)}"><b>${esc(x.title)}</b><span>${fmtTs(x.start)}</span></button>`).join("")}</div></div>` : "",
+      chapters.length && !chapInText ? `<div class="dsec"><h4>Chapters</h4><div class="chaps">${chapters.map((x) => `<button class="ts chap" data-t="${fmtTs(x.start)}"><span>${fmtTs(x.start)}</span><b>${esc(x.title)}</b></button>`).join("")}</div></div>` : "",
       ev && (ev.highlights || []).length ? `<div class="dsec"><h4>Key moments</h4><ul class="hl">${ev.highlights.map((h) => `<li><button class="ts" data-t="${fmtTs(h.t)}">${fmtTs(h.t)}</button> ${esc(h.note)}</li>`).join("")}</ul></div>` : "",
       ev ? `<div class="dsec rev"><h4>Agent review</h4><div class="evalhead"><span class="score">${(v.quality ?? 0).toFixed(1)}<small>/10</small></span><b>${esc(ev.verdict || "")}</b></div>
         <p>${esc(ev.reasoning || "")}</p>${ev.audience ? `<p class="small muted"><b>For:</b> ${esc(ev.audience)}</p>` : ""}${ev.hn_signal ? `<p class="small muted"><b>HN signal:</b> ${esc(ev.hn_signal)}</p>` : ""}
@@ -2068,7 +2113,22 @@ async function pageWatch(vid, tParam, my = navSeq) {
 
   /* --- the "…" menu: Open on YouTube, Copy link at current time, stand-ins for the actions the row hides --- */
   let wmenu = null;
-  function closeWmenu() { if (wmenu) { wmenu.remove(); wmenu = null; document.removeEventListener("pointerdown", wmOut, true); } }
+  let wmTrig = null;
+  function closeWmenu(refocus) {
+    if (!wmenu) return;
+    wmenu.remove(); wmenu = null; document.removeEventListener("pointerdown", wmOut, true); document.removeEventListener("keydown", wmKey, true);
+    if (wmTrig) wmTrig.setAttribute("aria-expanded", "false");
+    if (refocus && wmTrig && document.body.contains(wmTrig)) wmTrig.focus();
+  }
+  const wmItems = () => (wmenu ? [...wmenu.querySelectorAll("[role=menuitem], input")] : []);
+  const wmKey = (e) => {  // Escape closes (focus back on "…"), arrows / Home / End walk the items, Tab leaves
+    if (!wmenu) return;
+    const it = wmItems(), i = it.indexOf(document.activeElement);
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeWmenu(true); }
+    else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); e.stopPropagation(); const n = it.length; if (n) it[(i < 0 ? (e.key === "ArrowDown" ? 0 : n - 1) : i + (e.key === "ArrowDown" ? 1 : -1) + n) % n].focus(); }
+    else if (e.key === "Home" || e.key === "End") { e.preventDefault(); e.stopPropagation(); if (it.length) it[e.key === "Home" ? 0 : it.length - 1].focus(); }
+    else if (e.key === "Tab") closeWmenu(false);
+  };
   const wmOut = (e) => { if (wmenu && !wmenu.contains(e.target) && !e.target.closest("[data-more]")) closeWmenu(); };
   const openWmenu = (b) => {
     if (wmenu) { closeWmenu(); return; }
@@ -2076,18 +2136,20 @@ async function pageWatch(vid, tParam, my = navSeq) {
     for (const x of $$(".actions > [data-share], .actions > [data-later]")) {
       if (getComputedStyle(x).display !== "none") continue;
       const lab = x.hasAttribute("data-share") ? "Share" : x.classList.contains("on") ? "Saved" : "Save";
-      rows.push(`<button type="button" data-standin="${x.hasAttribute("data-share") ? "share" : "later"}" class="${x.classList.contains("on") ? "on" : ""}">${x.hasAttribute("data-share") ? I.share : I.later}${lab}</button>`);
+      rows.push(`<button type="button" role="menuitem" data-standin="${x.hasAttribute("data-share") ? "share" : "later"}" class="${x.classList.contains("on") ? "on" : ""}">${x.hasAttribute("data-share") ? I.share : I.later}${lab}</button>`);
     }
-    rows.push(`<a href="https://www.youtube.com/watch?v=${v.vid}" target="_blank" rel="noopener">${I.yt}Open on YouTube</a>`);
-    rows.push(`<button type="button" data-copyt>${I.link}Copy link at current time</button>`);
-    if (!proxy && isPhone()) rows.push(`<button type="button" id="bgBtn">${I.listen}Listen in background</button><label class="wm-sw"><span>Keep playing with the screen off</span><input type="checkbox" id="autoBg" role="switch" ${ls.get("autoBg", true) ? "checked" : ""}></label>`);
+    rows.push(`<a role="menuitem" href="https://www.youtube.com/watch?v=${v.vid}" target="_blank" rel="noopener">${I.yt}Open on YouTube</a>`);
+    rows.push(`<button type="button" role="menuitem" data-copyt>${I.link}Copy link at current time</button>`);
+    if (!proxy && isPhone()) rows.push(`<button type="button" role="menuitem" id="bgBtn">${I.listen}Listen in background</button><label class="wm-sw"><span>Keep playing with the screen off</span><input type="checkbox" id="autoBg" role="switch" ${ls.get("autoBg", true) ? "checked" : ""}></label>`);
     wmenu = document.createElement("div"); wmenu.className = "wmenu"; wmenu.setAttribute("role", "menu");
     wmenu.innerHTML = rows.join("");
     document.body.appendChild(wmenu);
     const r = b.getBoundingClientRect(), w = wmenu.offsetWidth, h = wmenu.offsetHeight;
     wmenu.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, r.right - w)) + scrollX}px`;
     wmenu.style.top = `${(r.bottom + 4 + h > innerHeight ? r.top - h - 4 : r.bottom + 4) + scrollY}px`;
-    document.addEventListener("pointerdown", wmOut, true);
+    document.addEventListener("pointerdown", wmOut, true); document.addEventListener("keydown", wmKey, true);
+    wmTrig = b; b.setAttribute("aria-expanded", "true");
+    const first = wmItems()[0]; if (first) first.focus({ preventScroll: true });
     wmenu.addEventListener("click", (e) => {
       const x = e.target.closest("[data-standin],[data-copyt],#bgBtn,a"); if (!x) return;
       if (x.dataset.standin) { const o = $(x.dataset.standin === "share" ? ".actions > [data-share]" : ".actions > [data-later]"); closeWmenu(); if (o) o.click(); return; }
