@@ -204,11 +204,22 @@ async def video(request: Request, vid: str):
         "duration": r["duration"], "views": r["views"], "upload_date": r["upload_date"], "status": r["status"],
         "quality": r["quality"], "card": db.jload(r["card"], {}), "ht": db.jload(r["ht"], None),
         "eval": db.jload(r["eval"], None), "triage": db.jload(r["triage"], None), "mentions": ments,
-        "related": (await asyncio.to_thread(reco.similar, vid)) or (await asyncio.to_thread(
-            reco.similar_text, f"{r['title'] or ''} {r['channel'] or ''}", 10, (vid,))),
+        "related": await asyncio.to_thread(_related, vid, f"{r['title'] or ''} {r['channel'] or ''}"),
         "state": dict(st) if st else {}, "chat": chat.messages(con, cid) if cid else [],
         **_cached_meta(vid), "channel_info": _channel_info(con, uid, r["channel_id"]),
     }
+
+
+RELATED_MIN = 16
+
+
+def _related(vid, text):
+    """Up next: similar videos, padded with text matches (title + channel) so the column never ends early."""
+    out = reco.similar(vid) or []
+    if len(out) < RELATED_MIN:
+        have = {vid, *(x["vid"] for x in out)}
+        out += [x for x in reco.similar_text(text, 20 - len(out), tuple(have)) if x["vid"] not in have]
+    return out
 
 
 def _cached_meta(vid):
