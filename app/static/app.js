@@ -23,7 +23,7 @@ async function api(path, opts = {}) {
   offlineSaid = false;
   let d = null;
   try { d = await r.json(); } catch (e) {}
-  if (!r.ok) throw new Error((d && (d.error || d.detail)) || `HTTP ${r.status}`);
+  if (!r.ok) { const e = new Error((d && (d.error || d.detail)) || `HTTP ${r.status}`); e.status = r.status; throw e; }
   return d;
 }
 function toast(msg, ms = 2600) {
@@ -100,7 +100,7 @@ const isDark = () => document.documentElement.dataset.theme === "dark";
 const themeIcon = () => { const p = $("#themePath"); if (p) p.setAttribute("d", isDark() ? THEME_ICON.sun : THEME_ICON.moon); };
 themeIcon();
 $("#themeBtn").addEventListener("click", () => {
-  const t = isDark() ? "light" : "dark"; document.documentElement.dataset.theme = t; ls.set("theme", t);
+  const t = isDark() ? "light" : "dark"; document.documentElement.dataset.theme = t; try { localStorage.setItem("theme", t); } catch (e) {}  // raw string: the inline script in index.html reads it before app.js
   themeIcon();
 });
 
@@ -523,7 +523,7 @@ function sheet(title, node, onClose) {
   closeSheet(true);
   sheetTop();
   const scrim = document.createElement("div"); scrim.className = "sheet-scrim";
-  const el = document.createElement("div"); el.className = "sheet"; el.setAttribute("role", "dialog"); el.setAttribute("aria-label", title);
+  const el = document.createElement("div"); el.className = "bsheet"; el.setAttribute("role", "dialog"); el.setAttribute("aria-label", title);
   el.innerHTML = `<div class="sheet-hd"><b>${esc(title)}</b><button class="ib sheet-x" aria-label="Close">${I.close}</button></div><div class="sheet-bd"></div>`;
   el.querySelector(".sheet-bd").appendChild(node);
   document.body.append(scrim, el);
@@ -1489,7 +1489,7 @@ function mountControls(o) {
   const onAErr = (e) => {
     if (!same()) return;
     const d = (e && e.detail) || {};
-    E.err.innerHTML = `<div><b>Couldn't play this video</b><span>${esc(d.message || `Stream error ${d.code || ""}`.trim())}</span><p><button type="button" class="cx-eb pri cx-retry">Try again</button><a class="cx-eb" href="https://www.youtube.com/watch?v=${v.vid}" target="_blank" rel="noopener">Open on YouTube</a></p></div>`;
+    E.err.innerHTML = `<div><b>Couldn't play this video</b><span title="${esc(d.message || "")}">${d.code === 2 ? "The connection dropped." : "The stream didn't load."} Error ${esc(String(d.code || "?"))}</span><p><button type="button" class="cx-eb pri cx-retry">Try again</button><a class="cx-eb" href="https://www.youtube.com/watch?v=${v.vid}" target="_blank" rel="noopener">Open on YouTube</a></p></div>`;
     E.err.hidden = false; pl.classList.add("cx-error");
   };
   document.addEventListener("ht:audioerr", onAErr);
@@ -1597,7 +1597,7 @@ async function pageWatch(vid, tParam, my = navSeq) {
       const sig = window.AbortSignal && AbortSignal.timeout ? { signal: AbortSignal.timeout(12000) } : {};
       try { return await api(`/api/video/${encodeURIComponent(vid)}`, sig); } catch (e) {
         if (!alive()) throw e;
-        if (/not in the catalog|not found|404/i.test(e.message)) { e.gone = true; throw e; }
+        if (e.status === 404 || /not in the catalog|not found/i.test(e.message)) { e.gone = true; throw e; }
         if (i < 2) { await new Promise((r) => setTimeout(r, 1500 * (i + 1))); continue; }
         throw e;
       }
@@ -1832,10 +1832,10 @@ async function pageWatch(vid, tParam, my = navSeq) {
 
   /* --- seek links (.ts): description, key moments, chapters, the resume note; also inside sheets --- */
   const seekHandler = (e) => {
-    const b = e.target.closest(".ts"); if (!b || !(main.contains(b) || b.closest(".sheet"))) return;
+    const b = e.target.closest(".ts"); if (!b || !(main.contains(b) || b.closest(".bsheet"))) return;
     e.preventDefault();
     const t = tsToSec(b.dataset.t);
-    if (b.closest(".sheet")) closeSheet(false, true);
+    if (b.closest(".bsheet")) closeSheet(false, true);
     if (np) return;
     if (sameAudio()) { P.seek(t); if (hybrid && ytp && ytp.seekTo) ytSeek(t); if (P.a.paused) P.resume().catch(() => {}); }
     else if (proxy) startHybrid(t);
