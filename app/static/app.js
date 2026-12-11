@@ -286,7 +286,7 @@ const P = {
   flush(beacon = false) {  // write to watch history
     if (!this.cur || !this.session) return;
     this.account();
-    const body = JSON.stringify({ pos: this.a.currentTime || this._start || 0, dur: (isFinite(this.a.duration) && this.a.duration) || this.cur.duration || null, delta: Math.round(this.played * 10) / 10, hidden: Math.round(this.playedHidden * 10) / 10, mode: "audio", session: this.session });
+    const body = JSON.stringify({ pos: this.a.currentTime || this._start || 0, dur: (isFinite(this.a.duration) && this.a.duration) || this.cur.duration || null, delta: Math.round(this.played * 10) / 10, hidden: Math.round(this.playedHidden * 10) / 10, mode: this.withVideo === this.cur.vid ? "video" : "audio", session: this.session });
     this.played = 0; this.playedHidden = 0; this.lastSent = Date.now();
     sendProgress(this.cur.vid, body, beacon);
   },
@@ -772,7 +772,7 @@ async function pageWatch(vid, tParam) {
   /* --- player: YouTube iframe (video) ⇄ <audio> (background) --- */
   let ytp = null, vSession = Math.random().toString(36).slice(2), vPlayed = 0, vLast = null, vTimer = null, vLastSent = Date.now(), vSentPos = resumeAt || 0;
   const sameAudio = () => P.cur && P.cur.vid === v.vid;
-  let hybrid = hybridOk && sameAudio() && !P.a.paused, ourSeek = 0, syncT = null, ytPauseAt = 0;
+  let hybrid = false, ourSeek = 0, syncT = null, ytPauseAt = 0;
   const showCover = () => { $("#cover").hidden = !sameAudio() || hybrid; };
   const vAccount = () => { if (hybrid) return; if (!ytp || !ytp.getCurrentTime) return; const t = ytp.getCurrentTime(); if (vLast != null && ytp.getPlayerState() === 1) { const d = t - vLast; if (d > 0 && d < 5) vPlayed += d; } vLast = t; };
   const vFlush = (beacon = false) => {
@@ -798,18 +798,26 @@ async function pageWatch(vid, tParam) {
   /* phone hybrid mode: sound starts in <audio> from the user's tap (what iOS requires), the iframe is muted and synced.
      When the screen locks iOS stops the iframe but the sound is already playing; on wake the picture catches up. */
   const ytSeek = (t) => { ourSeek = Date.now(); ytp.seekTo(t, true); };
+  /* While the watch page shows the picture, the sound player's history counts as "video" (seen on screen); only
+     sound without the picture (mini player, background) is "audio". Flush before switching so seconds land right. */
+  const setHybrid = (on) => {
+    const want = on ? v.vid : null;
+    if (P.withVideo !== want) { if (P.cur) P.flush(); P.withVideo = want; }
+    hybrid = on;
+  };
   const startHybrid = (t0) => {
-    hybrid = true; const tp = $("#tapPlay"); if (tp) tp.remove();
+    setHybrid(true); const tp = $("#tapPlay"); if (tp) tp.remove();
     const at = typeof t0 === "number" ? t0 : resumeAt;
     const pr = sameAudio() ? (P.a.paused ? P.a.play() : null) : P.play(vinfo, at, queue);
     if (pr) pr.catch(() => {});
     if (ytp && ytp.mute) { ytp.mute(); ytSeek(at || P.a.currentTime || 0); ytp.playVideo(); }
     showCover(); sync();
   };
+  if (hybridOk && sameAudio() && !P.a.paused) setHybrid(true);  // back on the watch page while its sound plays
   const sync = () => {
     clearTimeout(syncT); syncT = setTimeout(sync, 700);
     if (!hybrid || !ytp || !ytp.getPlayerState || document.visibilityState !== "visible") return;
-    if (!P.cur) { hybrid = false; ytp.pauseVideo(); showCover(); return; }               // mini player was closed
+    if (!P.cur) { setHybrid(false); ytp.pauseVideo(); showCover(); return; }               // mini player was closed
     if (!sameAudio()) { go(`/v/${P.cur.vid}`); return; }                                  // audio moved on to the next video
     if (!ytp.isMuted()) ytp.mute();
     const st = ytp.getPlayerState(), at = P.a.currentTime, yt = ytp.getCurrentTime();
@@ -880,7 +888,7 @@ async function pageWatch(vid, tParam) {
     toast(on ? "Saved to Watch later" : "Removed from Watch later");
   });
   cleanup = () => {
-    vFlush(); clearInterval(vTimer); clearTimeout(syncT); hybrid = false;
+    vFlush(); clearInterval(vTimer); clearTimeout(syncT); setHybrid(false);
     document.removeEventListener("visibilitychange", onWake);
     document.removeEventListener("visibilitychange", onVis); document.removeEventListener("audiochange", showCover);
     mq.removeEventListener("change", place); main.removeEventListener("click", seekHandler);
