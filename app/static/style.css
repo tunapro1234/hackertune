@@ -176,6 +176,7 @@ a.step:hover { border-color: var(--accent); transform: translateY(-1px); }
 .watch { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 28px; align-items: start; max-width: 1720px; margin: 0 auto; }
 .player { position: relative; aspect-ratio: 16/9; border-radius: 16px; overflow: hidden; background: #000; }
 .player iframe, .player #ytp { width: 100%; height: 100%; border: 0; display: block; }
+.player video#ytp { object-fit: contain; background: #000; }
 .player .audio-cover { position: absolute; inset: 0; display: grid; place-items: center; background: #000 center/cover no-repeat; }
 .player .audio-cover::before { content: ""; position: absolute; inset: 0; background: rgba(8,8,10,.6); backdrop-filter: blur(6px); }
 .player .audio-cover div { position: relative; text-align: center; color: #fff; padding: 16px; }

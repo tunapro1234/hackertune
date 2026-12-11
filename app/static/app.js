@@ -28,8 +28,19 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const ago = (ts) => { const s = Date.now() / 1000 - ts; if (s < 60) return "just now"; if (s < 3600) return `${plural(Math.floor(s / 60), "minute")} ago`; if (s < 86400) return `${plural(Math.floor(s / 3600), "hour")} ago`; if (s < 30 * 86400) return `${plural(Math.floor(s / 86400), "day")} ago`; if (s < 365 * 86400) return `${plural(Math.floor(s / (30 * 86400)), "month")} ago`; return `${plural(Math.floor(s / (365 * 86400)), "year")} ago`; };
 const dateAgo = (d) => d ? ago(Date.UTC(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6, 8)) / 1000) : "";
 const fmtViews = (n) => { if (n == null) return ""; const f = (x) => x.toLocaleString("en-US", { maximumFractionDigits: x < 10 ? 1 : 0 }); if (n >= 1e9) return `${f(n / 1e9)}B views`; if (n >= 1e6) return `${f(n / 1e6)}M views`; if (n >= 1e3) return `${f(n / 1e3)}K views`; return plural(n, "view"); };
-const thumbUrl = (vid) => `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
-const thumb = (vid) => `<img loading="lazy" alt="" src="https://i.ytimg.com/vi/${vid}/hq2.jpg" onerror="this.onerror=null;this.src='${thumbUrl(vid)}'">`;
+/* When YouTube can't be reached (the player script fails to load, e.g. a DNS block on the home network) pictures and
+   video come through this server instead: images via /api/img, video via the stream proxy (see NativePlayer). */
+let ytBlocked = false;
+const yimg = (u) => ytBlocked && u ? `/api/img?u=${encodeURIComponent(u)}` : u;
+const thumbUrl = (vid) => yimg(`https://i.ytimg.com/vi/${vid}/hqdefault.jpg`);
+function thumbErr(img) {  // hq2 (no letterbox) -> hqdefault -> this server's proxy -> give up
+  const n = img.dataset.n = (Number(img.dataset.n) || 0) + 1, hq = `https://i.ytimg.com/vi/${img.dataset.vid}/hqdefault.jpg`;
+  if (n === 1 && !ytBlocked) img.src = hq;
+  else if (n <= 2) img.src = `/api/img?u=${encodeURIComponent(hq)}`;
+  else img.onerror = null;
+}
+function imgErr(img) { img.onerror = null; if (img.src.startsWith("https://")) img.src = `/api/img?u=${encodeURIComponent(img.src)}`; }
+const thumb = (vid) => `<img loading="lazy" alt="" data-vid="${vid}" src="${ytBlocked ? thumbUrl(vid) : `https://i.ytimg.com/vi/${vid}/hq2.jpg`}" onerror="thumbErr(this)">`;
 const STATUS = { new: "queued", triaging: "screening", triage_pass: "queued for review", triage_skip: "filtered out", evaluating: "agent reviewing…", evaluated: "reviewed", failed: "failed", unavailable: "unavailable" };
 const I = {
   later: '<svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16zm.5-13H11v6l5.2 3.2.8-1.3-4.5-2.7z"/></svg>',
@@ -244,7 +255,7 @@ const P = {
     if (!("mediaSession" in navigator) || !this.cur) return;
     const v = this.cur;
     navigator.mediaSession.metadata = new MediaMetadata({ title: v.title || v.vid, artist: v.channel || "", album: "HackerTune",
-      artwork: [{ src: thumbUrl(v.vid), sizes: "480x360", type: "image/jpeg" }, { src: `https://i.ytimg.com/vi/${v.vid}/mqdefault.jpg`, sizes: "320x180", type: "image/jpeg" }] });
+      artwork: [{ src: thumbUrl(v.vid), sizes: "480x360", type: "image/jpeg" }, { src: yimg(`https://i.ytimg.com/vi/${v.vid}/mqdefault.jpg`), sizes: "320x180", type: "image/jpeg" }] });
   },
   pos() {
     const a = this.a, d = a.duration;
@@ -330,12 +341,46 @@ function sendProgress(vid, body, beacon) {
 let ytReady = null;
 function loadYT() {
   if (ytReady) return ytReady;
-  ytReady = new Promise((res) => {
+  ytReady = new Promise((res, rej) => {
     if (window.YT && window.YT.Player) return res(window.YT);
-    window.onYouTubeIframeAPIReady = () => res(window.YT);
-    const s = document.createElement("script"); s.src = "https://www.youtube.com/iframe_api"; s.async = true; document.head.appendChild(s);
+    const fail = () => { ytBlocked = true; rej(new Error("YouTube unreachable")); };
+    const t = setTimeout(fail, 10000);
+    window.onYouTubeIframeAPIReady = () => { clearTimeout(t); res(window.YT); };
+    const s = document.createElement("script"); s.src = "https://www.youtube.com/iframe_api"; s.async = true;
+    s.onerror = () => { clearTimeout(t); fail(); };
+    document.head.appendChild(s);
   });
+  ytReady.catch(() => {});
   return ytReady;
+}
+
+/* Stand-in for YT.Player when YouTube is unreachable: a muted <video> fed by this server's stream proxy. It is picture
+   only; the sound always comes from the <audio> player, so the watch page runs in hybrid mode. Implements the calls the
+   watch page makes. */
+class NativePlayer {
+  constructor(id, o) {
+    const vd = document.createElement("video"), ev = o.events || {}, start = (o.playerVars || {}).start || 0;
+    vd.id = id; vd.muted = true; vd.playsInline = true; vd.setAttribute("playsinline", ""); vd.preload = "metadata";
+    vd.poster = thumbUrl(o.videoId); vd.src = `/api/audio/${o.videoId}.mp4`;
+    document.getElementById(id).replaceWith(vd);
+    this.v = vd; this.st = -1;
+    const set = (st) => { if (st === this.st) return; this.st = st; if (ev.onStateChange) ev.onStateChange({ data: st, target: this }); };
+    vd.addEventListener("playing", () => set(1)); vd.addEventListener("pause", () => set(2));
+    vd.addEventListener("ended", () => set(0)); vd.addEventListener("waiting", () => set(3));
+    vd.addEventListener("loadedmetadata", () => { if (start && vd.currentTime < 1) vd.currentTime = start; }, { once: true });
+    setTimeout(() => { if (ev.onReady) ev.onReady({ target: this }); }, 0);
+  }
+  getPlayerState() { return this.st; }
+  getCurrentTime() { return this.v.currentTime || 0; }
+  getDuration() { return this.v.duration || 0; }
+  seekTo(t) { try { this.v.currentTime = t; } catch (e) {} }
+  playVideo() { this.v.play().catch(() => {}); }
+  pauseVideo() { this.v.pause(); }
+  mute() { this.v.muted = true; }
+  isMuted() { return true; }
+  getPlaybackRate() { return this.v.playbackRate; }
+  setPlaybackRate(r) { this.v.playbackRate = r; }
+  destroy() { this.v.removeAttribute("src"); this.v.load(); }
 }
 
 /* ---------- feed (home) ---------- */
@@ -477,7 +522,7 @@ async function pageChannel(ref, sort) {
   };
   main.innerHTML = `<div class="chpage">
     <header class="ch-hd">
-      ${ch.avatar ? `<img class="ch-av" src="${esc(ch.avatar)}" alt="" referrerpolicy="no-referrer">` : `<div class="ch-av ph">${esc((ch.name || "?")[0])}</div>`}
+      ${ch.avatar ? `<img class="ch-av" src="${esc(yimg(ch.avatar))}" alt="" referrerpolicy="no-referrer" onerror="imgErr(this)">` : `<div class="ch-av ph">${esc((ch.name || "?")[0])}</div>`}
       <div class="ch-id"><h1>${esc(ch.name)}</h1>
         <div class="ch-sub">${[ch.handle ? esc(ch.handle) : "", ...chips].filter(Boolean).join(" · ")}</div>
         ${ch.description ? `<p class="ch-desc" id="chDesc" title="Show more">${esc(ch.description)}</p>` : ""}</div>
@@ -646,7 +691,9 @@ function chatBox({ kind, vid, title, intro, suggestions, onChange, messages }) {
 /* ---------- watch ---------- */
 async function pageWatch(vid, tParam) {
   main.innerHTML = `<div class="watch"><div><div class="player skel"></div></div><div></div></div>`;
+  const ytOk = loadYT().then(() => true, () => false);
   const v = await api(`/api/video/${encodeURIComponent(vid)}`);
+  const proxy = !(await ytOk);  // YouTube unreachable: picture and sound both come through this server (always hybrid)
   document.title = `${v.title} - ${TITLE}`;
   const c = v.card || {}, ev = v.eval, ht = v.ht && v.ht.hn, st = v.state || {};
   const resumeAt = tParam != null ? tParam : (st.pos && (!st.dur || st.pos < st.dur - 20) && st.pos > 15 ? Math.floor(st.pos) : 0);
@@ -657,7 +704,7 @@ async function pageWatch(vid, tParam) {
   const vinfo = { vid: v.vid, title: v.title, channel: v.channel, duration: v.duration };
   const queue = v.related.map((r) => ({ vid: r.vid, title: r.title, channel: r.channel, duration: r.duration }));
   const autoBg = ls.get("autoBg", true);
-  const hybridOk = isPhone() && autoBg;  // on phones: sound from <audio>, picture from a muted iframe (sound keeps going when locked)
+  const hybridOk = proxy || (isPhone() && autoBg);  // on phones: sound from <audio>, picture from a muted iframe (sound keeps going when locked)
   main.innerHTML = `<div class="watch">
     <div class="wmain">
       <div class="player" id="player"><div id="ytp"></div>${hybridOk && !(P.cur && P.cur.vid === v.vid) ? `<button class="tapplay" id="tapPlay" style="background-image:url(${thumbUrl(v.vid)})" aria-label="Play"><span class="pc"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></span><span class="pt">Keeps playing with the screen off</span></button>` : ""}<div class="audio-cover" id="cover" hidden style="background-image:url(${thumbUrl(v.vid)})"><div><b>Playing in the background</b><span class="small">You can turn the screen off; the sound keeps going.</span><br><br><button class="btn" id="toVideo">${I.video}Switch to video</button></div></div></div>
@@ -734,17 +781,19 @@ async function pageWatch(vid, tParam) {
     return pr;
   };
   const toVideo = () => {
+    if (proxy) { startHybrid(P.a.currentTime || 0); return; }  // the proxied video has no sound of its own
     const t = P.a.currentTime || 0; P.stop(); showCover();
     if (ytp && ytp.seekTo) { ytp.seekTo(t, true); ytp.playVideo(); }
   };
   /* phone hybrid mode: sound starts in <audio> from the user's tap (what iOS requires), the iframe is muted and synced.
      When the screen locks iOS stops the iframe but the sound is already playing; on wake the picture catches up. */
   const ytSeek = (t) => { ourSeek = Date.now(); ytp.seekTo(t, true); };
-  const startHybrid = () => {
+  const startHybrid = (t0) => {
     hybrid = true; const tp = $("#tapPlay"); if (tp) tp.remove();
-    const pr = sameAudio() ? (P.a.paused ? P.a.play() : null) : P.play(vinfo, resumeAt, queue);
+    const at = typeof t0 === "number" ? t0 : resumeAt;
+    const pr = sameAudio() ? (P.a.paused ? P.a.play() : null) : P.play(vinfo, at, queue);
     if (pr) pr.catch(() => {});
-    if (ytp && ytp.mute) { ytp.mute(); ytSeek(resumeAt || P.a.currentTime || 0); ytp.playVideo(); }
+    if (ytp && ytp.mute) { ytp.mute(); ytSeek(at || P.a.currentTime || 0); ytp.playVideo(); }
     showCover(); sync();
   };
   const sync = () => {
@@ -778,7 +827,7 @@ async function pageWatch(vid, tParam) {
     if (ytp.getPlayerState() === 1 && !sameAudio()) { const pr = toAudio(true); if (pr) pr.catch(() => {}); }
   };
   document.addEventListener("visibilitychange", onVis);
-  loadYT().then((YT) => {
+  (proxy ? Promise.resolve({ Player: NativePlayer }) : loadYT()).then((YT) => {
     if (!$("#ytp")) return;
     ytp = new YT.Player("ytp", {
       host: "https://www.youtube-nocookie.com", videoId: v.vid,
@@ -806,6 +855,7 @@ async function pageWatch(vid, tParam) {
     const b = e.target.closest(".ts"); if (!b) return;
     const t = tsToSec(b.dataset.t);
     if (sameAudio()) { P.seek(t); if (P.a.paused) P.a.play(); return; }
+    if (proxy) { startHybrid(t); return; }
     if (ytp && ytp.seekTo) { ytp.seekTo(t, true); ytp.playVideo(); $("#player").scrollIntoView({ behavior: "smooth", block: "center" }); }
   }
   $$(".actions [data-r]").forEach((b) => b.addEventListener("click", async () => {

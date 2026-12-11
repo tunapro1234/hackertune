@@ -6,7 +6,7 @@ import secrets
 import time
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 import re
@@ -306,7 +306,10 @@ async def video_progress(request: Request, vid: str):
 
 _AU = {}
 _AU_LOCK = asyncio.Lock()
-FORMATS = {"m4a": ("140/139/bestaudio[ext=m4a]", "audio/mp4"), "webm": ("251/250/249/bestaudio[ext=webm]", "audio/webm")}
+FORMATS = {"m4a": ("140/139/bestaudio[ext=m4a]", "audio/mp4"), "webm": ("251/250/249/bestaudio[ext=webm]", "audio/webm"),
+           # sessiz görüntü (YouTube artık birleşik mp4 vermiyor): YouTube'a erişilemeyen istemcide <video> bunu,
+           # sesi yukarıdaki <audio> akışından çalar (hibrit mod). H.264 ki iOS da oynatsın.
+           "mp4": ("136/135/134/bestvideo[ext=mp4][vcodec^=avc1][height<=720]", "video/mp4")}
 CHUNK = 4 * 1024 * 1024
 _http = httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=60.0), follow_redirects=True,
                           headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -391,6 +394,31 @@ async def audio(request: Request, vid: str, fmt: str):
     return StreamingResponse(body(), status_code=206, media_type=FORMATS[fmt][1], headers={
         "Content-Range": f"bytes {start}-{end}/{total}", "Content-Length": str(end - start + 1),
         "Accept-Ranges": "bytes", "Cache-Control": "private, max-age=3600"})
+
+
+# YouTube görsellerinin vekili: istemci YouTube'a erişemiyorsa (ör. ev DNS'inde günlük YouTube kotası doldu)
+# küçük resim ve kanal görselleri buradan gelir. Yalnız YouTube görsel sunucuları; diskte önbellek.
+IMG_HOSTS = {"i.ytimg.com", "yt3.ggpht.com", "yt3.googleusercontent.com"}
+IMG_DIR = config.CACHE / "img"
+
+
+@app.get("/api/img")
+async def img_proxy(u: str):
+    pu = urlparse(u)
+    if pu.scheme != "https" or pu.hostname not in IMG_HOSTS or len(u) > 600:
+        raise HTTPException(400, "not a YouTube image")
+    IMG_DIR.mkdir(parents=True, exist_ok=True)
+    f = IMG_DIR / (hashlib.sha1(u.encode()).hexdigest() + ".img")
+    hdr = {"Cache-Control": "public, max-age=604800"}
+    if f.exists() and f.stat().st_size and time.time() - f.stat().st_mtime < 7 * 86400:
+        return FileResponse(f, media_type=f.with_suffix(".type").read_text() if f.with_suffix(".type").exists() else "image/jpeg", headers=hdr)
+    r = await _http.get(u)
+    ct = r.headers.get("content-type", "")
+    if r.status_code != 200 or not ct.startswith("image/"):
+        raise HTTPException(404)
+    f.write_bytes(r.content)
+    f.with_suffix(".type").write_text(ct.split(";")[0])
+    return Response(r.content, media_type=ct, headers=hdr)
 
 
 # ---------------- abonelikler ----------------
