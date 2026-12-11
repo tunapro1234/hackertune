@@ -39,6 +39,26 @@ let ytBlocked = (() => {
     return sessionStorage.getItem("htProxy") !== "0";
   } catch (e) { return true; }
 })();
+/* Safari (iPhone, iPad, Mac) gets sound and picture as HLS: WebKit misreads the length of YouTube's raw DASH files
+   (sidx-indexed fMP4; 4220 s reported for a 2912 s video), and seeks, the progress bar and resume all ride on that
+   timeline. The server's playlists (/api/hls, byte ranges into the same proxied files) carry the exact durations.
+   ?hls=0 brings back the raw files for this tab, ?hls=1 forces HLS. */
+const useHls = (() => {
+  try {
+    const q = new URLSearchParams(location.search).get("hls");
+    if (q === "0" || q === "1") sessionStorage.setItem("htHls", q);
+    const s = sessionStorage.getItem("htHls"); if (s) return s === "1";
+  } catch (e) {}
+  const ua = navigator.userAgent, webkit = /iPhone|iPad|iPod/.test(ua) || (/Safari\//.test(ua) && !/Chrome|Chromium|Android|Edg\//.test(ua));
+  try { return webkit && !!document.createElement("audio").canPlayType("application/vnd.apple.mpegurl"); } catch (e) { return false; }
+})();
+/* Resume points also kept on the device, so a tap on play right after a reload starts at the right second without
+   waiting for /api/video (the server's point wins if it differs, see pageWatch). */
+const resumeOf = (pos, dur) => pos && (!dur || pos < dur - 20) && pos > 15 ? Math.floor(pos) : 0;
+const localPos = {
+  get(vid) { const e = ls.get("htPos", {})[vid]; return e ? resumeOf(e[0], e[1]) : 0; },
+  set(vid, pos, dur) { const m = ls.get("htPos", {}); delete m[vid]; m[vid] = [Math.floor(pos), dur ? Math.round(dur) : null]; const k = Object.keys(m); for (let i = 0; i < k.length - 50; i++) delete m[k[i]]; ls.set("htPos", m); },
+};
 const yimg = (u) => ytBlocked && u ? `/api/img?u=${encodeURIComponent(u)}` : u;
 const thumbUrl = (vid) => yimg(`https://i.ytimg.com/vi/${vid}/hqdefault.jpg`);
 function thumbErr(img) {  // hq2 (no letterbox) -> hqdefault -> this server's proxy -> give up
@@ -227,15 +247,17 @@ const P = {
   a: $("#audio"), cur: null, wantPlay: false, pauseAsked: 0, hiddenAt: 0, playingAtHide: false, queue: [], session: null, played: 0, playedHidden: 0, wasHidden: false, lastW: null, lastT: null, lastSent: 0, unlocked: false, auto: false,
   rates: [1, 1.25, 1.5, 1.75, 2, 0.75],
   fmt() { return this.a.canPlayType('audio/mp4; codecs="mp4a.40.2"') ? "m4a" : "webm"; },
+  src(vid, t = 0) { return (useHls ? `/api/hls/${vid}/audio.m3u8` : `/api/audio/${vid}.${this.fmt()}`) + (t > 1 ? `#t=${Math.floor(t)}` : ""); },
   // NOTE: on iOS play() must be called inside the user's tap, with no await in between.
   play(v, start = 0, queue = null, auto = false) {
     this.flush();
     this.cur = v; this.auto = auto; this.played = 0; this.playedHidden = 0; this.lastT = null; this.lastW = null;
-    this.wantPlay = true; this._errN = 0; this._pre = false; this._started = false;
+    this.wantPlay = true; this._errN = 0; this._pre = false; this._started = false; this._seekT = null;
+    this.lastSent = Date.now();  // first history write after 15 s, not on the first timeupdate (it would overwrite the saved point with ~0)
     this.session = Math.random().toString(36).slice(2);
     if (queue) this.queue = queue.filter((q) => q.vid !== v.vid);
     const a = this.a;
-    a.src = `/api/audio/${v.vid}.${this.fmt()}${start > 1 ? `#t=${Math.floor(start)}` : ""}`;
+    a.src = this.src(v.vid, start);
     a.muted = false; a.playbackRate = ls.get("rate", 1);
     this._start = start;
     const pr = a.play();
@@ -260,7 +282,7 @@ const P = {
   reload(t) {  // same item, fresh request (after a network error or a stall); keeps the history session
     if (!this.cur) return;
     const a = this.a; this._start = t;
-    a.src = `/api/audio/${this.cur.vid}.${this.fmt()}${t > 1 ? `#t=${Math.floor(t)}` : ""}`;
+    a.src = this.src(this.cur.vid, t);
     a.playbackRate = ls.get("rate", 1);
     if (this.wantPlay) a.play().catch(() => {});
   },
@@ -268,7 +290,9 @@ const P = {
   playing() { return !!this.cur && !this.a.paused; },
   seek(t) {  // some engines seek to the wrong place (end of file) in fragmented MP4: verified on 'seeked' and retried
     const d = this.a.duration; t = Math.max(0, isFinite(d) && d ? Math.min(t, d - 0.5) : t);
-    this._seekT = t; this._seekAt = Date.now(); this._seekTry = 0; this.a.currentTime = t;
+    this._seekT = t; this._seekAt = Date.now(); this._seekTry = 0;
+    if (this.a.readyState < 1) { this._start = t; return; }  // nothing loaded yet (WebKit ignores the seek): loadedmetadata seeks
+    this.a.currentTime = t;
   },
   ui() {
     const v = this.cur; if (!v) return;
@@ -313,7 +337,9 @@ const P = {
   flush(beacon = false) {  // write to watch history
     if (!this.cur || !this.session) return;
     this.account();
-    const body = JSON.stringify({ pos: this.a.currentTime || this._start || 0, dur: (isFinite(this.a.duration) && this.a.duration) || this.cur.duration || null, delta: Math.round(this.played * 10) / 10, hidden: Math.round(this.playedHidden * 10) / 10, mode: this.withVideo === this.cur.vid ? "video" : "audio", session: this.session });
+    const pos = this._seekT != null && Date.now() - this._seekAt < 20000 ? this._seekT : this.a.currentTime || this._start || 0, dur = (isFinite(this.a.duration) && this.a.duration) || this.cur.duration || null;
+    localPos.set(this.cur.vid, pos, dur);
+    const body = JSON.stringify({ pos, dur, delta: Math.round(this.played * 10) / 10, hidden: Math.round(this.playedHidden * 10) / 10, mode: this.withVideo === this.cur.vid ? "video" : "audio", session: this.session });
     this.played = 0; this.playedHidden = 0; this.lastSent = Date.now();
     sendProgress(this.cur.vid, body, beacon);
   },
@@ -342,7 +368,7 @@ function sendProgress(vid, body, beacon) {
     // warm the server's stream URL for the next item, so autoplay on a locked phone starts without a long silent gap
     const d = a.duration, n = P.queue[0];
     if (!P._pre && n && isFinite(d) && d - a.currentTime < 90 && ls.get("autonext", true)) {
-      P._pre = true; fetch(`/api/audio/${n.vid}.${P.fmt()}`, { headers: { Range: "bytes=0-1" } }).then((r) => r.body && r.body.cancel()).catch(() => {});
+      P._pre = true; fetch(P.src(n.vid), useHls ? {} : { headers: { Range: "bytes=0-1" } }).then((r) => r.body && r.body.cancel()).catch(() => {});
     }
   });
   a.addEventListener("playing", () => { if (P.cur) P._started = true; });
@@ -434,7 +460,7 @@ class NativePlayer {
     vd.id = id; vd.muted = vd.defaultMuted = true; vd.setAttribute("muted", ""); vd.playsInline = true; vd.setAttribute("playsinline", ""); vd.preload = "metadata";
     vd.dataset.vid = o.videoId; watchMedia(vd);
     vd.controls = true; vd.setAttribute("controlslist", "nodownload noplaybackrate noremoteplayback"); vd.disablePictureInPicture = false;
-    vd.poster = thumbUrl(o.videoId); vd.src = `/api/audio/${o.videoId}.mp4`;
+    vd.poster = thumbUrl(o.videoId); vd.src = useHls ? `/api/hls/${o.videoId}/video.m3u8` : `/api/audio/${o.videoId}.mp4`;
     // captions from YouTube's caption track, through the server; turned on/off with the player's CC button, remembered
     const tr = document.createElement("track");
     tr.kind = "subtitles"; tr.label = "Captions"; tr.src = `/api/captions/${o.videoId}.vtt`; vd.appendChild(tr);
@@ -779,11 +805,21 @@ async function pageWatch(vid, tParam) {
      /api/video is slow or failing. A tap before the details arrive starts the sound in the tap (iOS rule); the rest
      of the page joins it when they arrive, keeping this same player node. */
   const early = ytBlocked && !(P.cur && P.cur.vid === vid);
-  let earlyTap = false;
+  let gotV = null; const vReady = new Promise((r) => { gotV = r; });
   main.innerHTML = early ? `<div class="watch${ls.get("theatre", false) ? " theatre" : ""}"><div class="wmain">${playerHTML(vid, true)}</div><div></div></div>` : `<div class="watch"><div><div class="player skel"></div></div><div></div></div>`;
   if (early) $("#tapPlay").onclick = () => {
-    earlyTap = true; $("#tapPlay").remove();
-    const pr = P.play({ vid, title: vid }, tParam || 0, null); if (pr) pr.catch(() => {});
+    $("#tapPlay").remove();
+    const pr = P.play({ vid, title: vid }, tParam != null ? tParam : localPos.get(vid), null); if (pr) pr.catch(() => {});
+    const mine = P.cur;
+    /* tapped before the details came: give the sound its title, queue and the server's resume point when they arrive,
+       even if the user has left this page by then */
+    vReady.then((v) => {
+      if (P.cur !== mine) return;
+      P.cur = { vid: v.vid, title: v.title, channel: v.channel, duration: v.duration };
+      P.queue = v.related.map((r) => ({ vid: r.vid, title: r.title, channel: r.channel, duration: r.duration })); P.meta(); P.ui();
+      const st = v.state || {}, r = tParam == null ? resumeOf(st.pos, st.dur) : 0, t = P._seekT != null ? P._seekT : P.a.currentTime;
+      if (r && Math.abs(t - r) > 10 && t - (P._start || 0) < 10) P.seek(r);
+    });
   };
   const ytOk = loadYT().then(() => true, () => false);
   const path = location.pathname;
@@ -791,7 +827,7 @@ async function pageWatch(vid, tParam) {
   for (let i = 0; ; i++) {
     // a hung request never rejects: cap each try so the retry (and the error) can happen
     const sig = window.AbortSignal && AbortSignal.timeout ? { signal: AbortSignal.timeout(12000) } : {};
-    try { v = await api(`/api/video/${encodeURIComponent(vid)}`, sig); break; } catch (e) {
+    try { v = await api(`/api/video/${encodeURIComponent(vid)}`, sig); gotV(v); break; } catch (e) {
       if (location.pathname !== path) return;
       if (i < 2 && !/not in the catalog|Couldn't load/.test(e.message)) { await new Promise((r) => setTimeout(r, 1500 * (i + 1))); continue; }
       if (!early) throw e;
@@ -804,7 +840,7 @@ async function pageWatch(vid, tParam) {
   const proxy = !(await ytOk);  // YouTube unreachable: picture and sound both come through this server (always hybrid)
   document.title = `${v.title} - ${TITLE}`;
   const c = v.card || {}, ev = v.eval, ht = v.ht && v.ht.hn, st = v.state || {};
-  const resumeAt = tParam != null ? tParam : (st.pos && (!st.dur || st.pos < st.dur - 20) && st.pos > 15 ? Math.floor(st.pos) : 0);
+  const resumeAt = tParam != null ? tParam : resumeOf(st.pos, st.dur);
   const recs = v.mentions.filter((m) => m.stance === "rec" || m.stance === "strong_rec");
   const other = v.mentions.filter((m) => !(m.stance === "rec" || m.stance === "strong_rec"));
   const stanceEn = { strong_rec: "strongly recommends", rec: "recommends", reference: "reference", joke: "joke", critical: "critical" };
@@ -859,10 +895,6 @@ async function pageWatch(vid, tParam) {
     </aside>
   </div>`;
   if (keep) $("#player").replaceWith(keep);
-  if (earlyTap && P.cur && P.cur.vid === v.vid) {  // tapped before the details came: give the sound its title, queue and resume point
-    P.cur = vinfo; P.queue = queue; P.meta(); P.ui();
-    if (resumeAt && tParam == null && P.a.currentTime < 10) P.seek(resumeAt);
-  }
   const cb = chatBox({
     kind: "video", vid: v.vid, title: "Talk about this video", messages: v.chat,
     intro: "Ask anything about the video: a summary, whether a claim holds up, an explanation of a part, what to watch next. I read the transcript and the HN comments. Say “more videos like this” and I'll update your algorithm too.",

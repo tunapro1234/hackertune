@@ -466,7 +466,7 @@
   let conn = null;
   try { conn = navigator.connection ? navigator.connection.effectiveType : null; } catch (e) {}
   log("boot", null, null, { w: window.innerWidth, h: window.innerHeight, dpr: window.devicePixelRatio, phone: isPhone(),
-    standalone: matchMedia("(display-mode: standalone)").matches || navigator.standalone === true, proxy: ytBlocked, fmt: P.fmt(),
+    standalone: matchMedia("(display-mode: standalone)").matches || navigator.standalone === true, proxy: ytBlocked, fmt: P.fmt(), hls: useHls,
     lang: navigator.language, tz: (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch (e) { return null; } })(), conn });
   pageStart("load");
   document.querySelectorAll("#main " + SEL.split(",").join(",#main ")).forEach(watchCard);
