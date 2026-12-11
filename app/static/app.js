@@ -647,7 +647,10 @@ class NativePlayer {
     vd.dataset.vid = o.videoId; watchMedia(vd);
     // no native controls: the watch page draws its own (mountControls), which drive the sound player P
     vd.controls = false; vd.disableRemotePlayback = true; vd.disablePictureInPicture = false;
-    vd.poster = thumbUrl(o.videoId); vd.src = useHls ? `/api/hls/${o.videoId}/video.m3u8` : `/api/audio/${o.videoId}.mp4`;
+    /* HLS: the master playlist (picture + its sound rendition). Muted here, but the iPhone's native full screen unmutes
+       it and hands it the sound (mountControls); the raw .mp4 picture file has no sound track (data-sound empty). */
+    vd.poster = thumbUrl(o.videoId); vd.src = useHls ? `/api/hls/${o.videoId}.m3u8` : `/api/audio/${o.videoId}.mp4`;
+    vd.dataset.sound = useHls ? "1" : "";
     // captions from YouTube's caption track, through the server; turned on/off with the player's CC button, remembered
     const tr = document.createElement("track");
     tr.kind = "subtitles"; tr.label = "Captions"; tr.src = `/api/captions/${o.videoId}.vtt`; vd.appendChild(tr);
@@ -669,7 +672,7 @@ class NativePlayer {
   playVideo() { this.v.play().catch(() => {}); }
   pauseVideo() { this.v.pause(); }
   mute() { this.v.muted = true; }
-  isMuted() { return true; }
+  isMuted() { return this.v.muted; }  // the real flag: sync() re-mutes a picture that got its sound back by itself
   getPlaybackRate() { return this.v.playbackRate; }
   setPlaybackRate(r) { this.v.playbackRate = r; }
   destroy() { this.v.removeAttribute("src"); this.v.load(); }
@@ -1193,11 +1196,15 @@ function mountControls(o) {
      hands the time, play state and speed back to <audio> and mutes the picture again. All in the tap (iOS rule). */
   const canNfs = !canFs && typeof vd.webkitEnterFullscreen === "function";
   let nfsPauseAt = 0, nfsLate = 0;  // the picture's last pause in native full screen; a hand-back right after one (a lock?)
+  /* only a picture with a sound track can take the sound over; one without (raw .mp4, ?hls=0) goes full screen muted and
+     the watch page mirrors its native play/pause/seek/speed onto <audio> (onStateChange, "seeking", "ratechange") */
+  const vdSound = () => vd.dataset.sound === "1" && !(vd.audioTracks && vd.readyState >= 1 && vd.audioTracks.length === 0);
   const nfsOn = () => {
     if (!hyb()) play();  // not started yet: start the sound in this tap, then hand it to the picture
     const t = P._seekT != null && Date.now() - P._seekAt < 3000 ? P._seekT : P.a.readyState < 1 ? P._start || 0 : P.a.currentTime;
     const go = !P.a.paused && !P.a.ended;
     try { vd.webkitEnterFullscreen(); } catch (e) { return false; }  // no metadata yet etc.: the CSS layout instead
+    if (!vdSound()) return true;  // no sound in the picture: <audio> keeps playing, mirrored
     P.vSound = vd; nfsPauseAt = 0; nfsLate = 0;
     document.dispatchEvent(new CustomEvent("ht:vsound", { detail: { on: true, vd } }));  // before the pause: track.js keeps one session
     try { if (Math.abs(vd.currentTime - t) > 0.25) vd.currentTime = t; } catch (e) {}
@@ -1839,7 +1846,7 @@ async function pageWatch(vid, tParam, my = navSeq) {
 
   /* --- player: YouTube iframe (video) ⇄ <audio> (background) --- */
   let ytp = null, vSession = Math.random().toString(36).slice(2), vPlayed = 0, vLast = null, vTimer = null, vLastSent = Date.now(), vSentPos = resumeAt || 0;
-  let hybrid = false, ourSeek = 0, syncT = null, ytPauseAt = 0, wakeAt = 0, sysPauseAt = 0, ctl = null;
+  let hybrid = false, ourSeek = 0, syncT = null, ytPauseAt = 0, wakeAt = 0, sysPauseAt = 0, ctl = null, fsPauseAt = 0;
   let tightUntil = 0, stuckSince = 0, stuckTries = 0;  // lip sync: a closer match just after a start; a picture seek that hangs
   const native = () => ytp instanceof NativePlayer;
   const pipOn = () => native() && (document.pictureInPictureElement === ytp.v || ytp.v.webkitPresentationMode === "picture-in-picture");
@@ -1937,6 +1944,8 @@ async function pageWatch(vid, tParam, my = navSeq) {
   const onVis = () => {
     if (document.visibilityState !== "hidden" || !ytp || !ytp.getPlayerState) return;
     if (ctl) { ctl.endHold(); ctl.nfsOff("hidden"); }  // locked in native full screen: the sound goes back to <audio> first
+    // (muted native full screen, mirrored: the OS pauses the picture as the screen locks; that pause is not the user's)
+    if (hybrid && fsPauseAt && Date.now() - fsPauseAt < 1500 && P.a.paused && !P.a.ended && sameAudio()) { fsPauseAt = 0; P.resume().catch(() => {}); }
     /* Hidden page (lock, app or tab switch): stop the muted picture so the sound is the page's only playing media. */
     if (hybrid) { if (!pipOn()) { sysPauseAt = Date.now(); try { ytp.pauseVideo(); } catch (e) {} } return; }
     if (!ls.get("autoBg", true) || !isPhone()) return;
@@ -1971,13 +1980,14 @@ async function pageWatch(vid, tParam, my = navSeq) {
             if (e.data === 2) {
               const at = ytPauseAt = Date.now();
               if (Date.now() - sysPauseAt < 1000 || P.a.paused) return;
-              if (native()) { if (pipOn() || ytp.v.webkitDisplayingFullscreen) P.pause(); return; }
+              // (not the pause at the picture's own end: the sound runs out by itself and the end screen follows)
+              if (native()) { if ((pipOn() || ytp.v.webkitDisplayingFullscreen) && !ytp.v.ended) { if (!pipOn()) fsPauseAt = at; P.pause(); } return; }
               setTimeout(() => {
                 if (alive() && hybrid && document.visibilityState === "visible" && P.hiddenAt < at && Date.now() - wakeAt > 2000 && ytp.getPlayerState() === 2 && !P.a.paused && Date.now() - ourSeek > 1500) P.pause();
               }, 700);
             }
             if (e.data === 1 && P.a.paused && !native() && (document.visibilityState === "visible" || pipOn())) P.resume().catch(() => {});
-            if (e.data === 1 && P.a.paused && native() && pipOn()) P.resume().catch(() => {});
+            if (e.data === 1 && P.a.paused && native() && (pipOn() || ytp.v.webkitDisplayingFullscreen)) P.resume().catch(() => {});
             return;
           }
           if (proxy && e.data === 1) { startHybrid(P.a.currentTime && sameAudio() ? P.a.currentTime : pendingStart); return; }
@@ -1998,6 +2008,14 @@ async function pageWatch(vid, tParam, my = navSeq) {
         if (!hybrid || P.vSound || Date.now() - ourSeek < 800 || Date.now() - ytp.initSeekAt < 800 || (ctl && ctl.scrubbing())) return;
         if (!pipOn() && !vd.webkitDisplayingFullscreen) return;
         P.seek(vd.currentTime); ourSeek = Date.now();
+      });
+      // native full screen play (muted picture): the sound starts at once, not at "playing" (it may wait for data first);
+      // our own play() calls never come while <audio> is paused (sync), so a "play" here is the user's
+      vd.addEventListener("play", () => { if (hybrid && !P.vSound && vd.webkitDisplayingFullscreen && P.a.paused && !P.a.ended) P.resume().catch(() => {}); });
+      vd.addEventListener("ratechange", () => {  // the native full screen speed menu (muted picture): the sound follows
+        const r = vd.playbackRate;
+        if (!hybrid || P.vSound || !vd.webkitDisplayingFullscreen || !(r > 0) || r === P.a.playbackRate || !RATES.includes(r)) return;
+        ls.set("rate", r); P.a.playbackRate = r; P.ui();
       });
       if (!alive()) return;
       ctl = mountControls({ pl: $("#player"), vd, v: () => v, queue: () => queue, resumeAt: pendingStart, setPending: (t) => { if (!earlyTap) pendingStart = t; },
