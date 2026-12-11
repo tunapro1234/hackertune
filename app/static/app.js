@@ -150,7 +150,7 @@ const chanLink = (it, cls = "chan") => it.channel ? `<a class="${cls}" href="${c
 function cardHTML(it, o = {}) {
   const prog = it.pos && it.dur ? `<span class="prog"><i style="width:${Math.min(100, (100 * it.pos) / it.dur)}%"></i></span>` : "";
   const why = [it.pool_name, it.why].filter(Boolean).join(": ");
-  return `<article class="card" data-vid="${it.vid}" data-title="${esc(it.title)}" data-channel="${esc(it.channel || "")}" data-dur="${it.duration || ""}" data-later="${it.later ? 1 : 0}">
+  return `<article class="card" data-vid="${it.vid}" data-title="${esc(it.title)}" data-channel="${esc(it.channel || "")}" data-dur="${it.duration || ""}" data-later="${it.later ? 1 : 0}"${it.pool ? ` data-pool="${esc(it.pool)}"` : ""}>
     <a class="thumb" href="/v/${it.vid}" data-link>${thumb(it.vid)}${o.num ? `<span class="num">${o.num}</span>` : ""}${it.duration ? `<span class="dur">${fmtDur(it.duration)}</span>` : ""}${prog}</a>
     <div class="info">
       <div><a class="title" href="/v/${it.vid}" data-link title="${esc(it.title)}">${esc(it.title)}</a>
@@ -1095,7 +1095,7 @@ async function pageAbout() {
   <section class="panel"><h3>4 · Watch history</h3><p>Everything you watch or listen to is saved to <a href="/history" data-link>History</a> with the second you stopped at; open it again to continue. Anything watched for more than 30 seconds leaves the feed.</p></section>
   <section class="panel"><h3>5 · Video chat and an algorithm you steer by talking</h3><p>The watch page has a chat that reads the video's transcript, card and HN comments; click a timestamp to jump there. On the <a href="/algorithm" data-link>Algorithm</a> page your profile is out in the open; talking to it updates the profile.</p></section>
   <h2 style="margin-top:24px">Account and privacy</h2>
-  <p>There are no accounts. Your browser gets a random identity cookie; your likes, subscriptions, history, profile and chats live on the server under that identity. To move to another device, open your sync link (don't share it):</p>
+  <p>There are no accounts. Your browser gets a random identity cookie; your likes, subscriptions, history, profile and chats live on the server under that identity. What you open, play, skip and scroll past is recorded on this server to personalise your recommendations. To move to another device, open your sync link (don't share it):</p>
   <div class="copy">${esc(me.sync_url)}</div>
   <p class="small muted" style="margin-top:10px">Video, audio and thumbnails are streamed from YouTube through this server and not stored; your browser doesn't contact YouTube. Chat messages are sent to Anthropic's Claude model to produce replies.</p>
   <h2 style="margin-top:24px">Credits</h2>
