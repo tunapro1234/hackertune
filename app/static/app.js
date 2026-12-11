@@ -72,7 +72,26 @@ const yimg = (u) => ytBlocked && u ? `/api/img?u=${encodeURIComponent(u)}` : u;
 const thumbUrl = (vid) => yimg(`https://i.ytimg.com/vi/${vid}/hqdefault.jpg`);
 /* the player poster: the sharpest size YouTube has. Through our proxy a missing size is a bare 404, so its layer stays
    empty and the next one shows (YouTube itself answers with a grey placeholder image: plain hqdefault there). */
-const posterBg = (vid) => (ytBlocked ? ["maxresdefault", "sddefault", "hqdefault"].map((k) => `url(${yimg(`https://i.ytimg.com/vi/${vid}/${k}.jpg`)})`).join(", ") : `url(${thumbUrl(vid)})`);
+/* the big poster: the largest size that exists, probed one at a time (a layered background fetches every layer);
+   elements carry data-poster and get the picture when the probe ends */
+const posterBest = new Map();
+const posterBg = (vid) => {
+  if (!ytBlocked) return `url(${thumbUrl(vid)})`;
+  const b = posterBest.get(vid);
+  if (typeof b === "string") return `url(${b})`;
+  if (!b) {
+    const ks = ["maxresdefault", "sddefault", "hqdefault"];
+    posterBest.set(vid, new Promise((res) => {
+      const next = (i) => {
+        if (i >= ks.length) { res(thumbUrl(vid)); return; }
+        const u = yimg(`https://i.ytimg.com/vi/${vid}/${ks[i]}.jpg`), im = new Image();
+        im.onload = () => res(u); im.onerror = () => next(i + 1); im.src = u;
+      };
+      next(0);
+    }).then((u) => { posterBest.set(vid, u); for (const el of document.querySelectorAll(`[data-poster="${vid}"]`)) el.style.backgroundImage = `url(${u})`; }));
+  }
+  return "none";
+};
 function thumbErr(img) {  // hq2 (no letterbox) -> hqdefault -> this server's proxy -> give up
   const n = img.dataset.n = (Number(img.dataset.n) || 0) + 1, hq = `https://i.ytimg.com/vi/${img.dataset.vid}/hqdefault.jpg`;
   if (n === 1 && !ytBlocked) img.src = hq;
@@ -182,7 +201,7 @@ async function route() {
   if (!p.startsWith("/v/")) document.body.classList.remove("theatre-on", "audio-cover");
   P.miniVis();
   document.title = TITLE;
-  if (!(pop && p === "/")) window.scrollTo(0, 0);  // the feed puts back its own scroll position on Back
+  if (!(pop && p === "/" && feedFresh())) window.scrollTo(0, 0);  // a fresh feed puts back its own scroll position on Back
   try {
     if (p === "/") await pageFeed(qs.get("area"), qs.get("mode"), pop);
     else if (p === "/showcase") await pageShowcase();
@@ -213,10 +232,9 @@ function metaLine(it) {
 const chanHref = (it) => it.channel_id ? `/c/${it.channel_id}` : it.channel ? `/c/name:${encodeURIComponent(it.channel)}` : "";
 const chanLink = (it, cls = "chan") => it.channel ? `<a class="${cls}" href="${chanHref(it)}" data-link>${esc(it.channel)}</a>` : "";
 const posOf = (it) => { const d = it.dur || it.duration, p = it.pos; return p > 0 && d && p < 0.95 * d ? Math.floor(p) : 0; };
-const npOf = (it) => (it.live_status === "is_live" || it.live_status === "is_upcoming" || (it.availability && !/^(public|unlisted)$/.test(it.availability))) ? ` data-np="1"` : "";
 const vattrs = (it) => {
   posCache.set(it.vid, { title: it.title, channel: it.channel, duration: it.duration || it.dur || null, pos: posOf(it) });
-  return `data-vid="${it.vid}" data-title="${esc(it.title || "")}" data-channel="${esc(it.channel || "")}" data-dur="${it.duration || it.dur || ""}" data-pos="${posOf(it)}"${npOf(it)}`;
+  return `data-vid="${it.vid}" data-title="${esc(it.title || "")}" data-channel="${esc(it.channel || "")}" data-dur="${it.duration || it.dur || ""}" data-pos="${posOf(it)}"`;
 };
 function cardHTML(it, o = {}) {
   const prog = it.pos && it.dur ? `<span class="prog"><i style="width:${Math.min(100, (100 * it.pos) / it.dur)}%"></i></span>` : "";
@@ -522,8 +540,6 @@ function vinfoOf(a, vid) {
 }
 function canHandoff(vid, a) {
   if (!ytBlocked) return false;
-  const el = a.closest("[data-vid]") || a;
-  if (el.dataset.np === "1" || a.dataset.np === "1") return false;
   return !(P.cur && P.cur.vid === vid);
 }
 function handoff(vi, start, o = {}) {
@@ -653,11 +669,12 @@ const welcomeHTML = () => `<section class="welcome" id="welcome">
 </section>`;
 /* Back to the feed puts back the same cards at the same scroll position (no refetch), within the seed's 10 minutes */
 let feedCache = null;
+const feedFresh = () => !!feedCache && feedCache.key === location.href && Date.now() - feedCache.at < 10 * 60e3;
 async function pageFeed(area, mode, pop) {
   state.area = area || null;
   state.mode = mode === "explore" ? "explore" : null;
   const fc = feedCache;
-  const restore = pop && fc && fc.key === location.href && Date.now() - fc.at < 10 * 60e3;
+  const restore = pop && feedFresh();
   if (restore) { state.seed = fc.seed; state.seedAt = fc.seedAt; }
   // a new feed session (seed) when coming back after a while: the server skips cards it already showed
   if (!state.seedAt || Date.now() - state.seedAt > 10 * 60e3) { state.seed = String(Math.floor(Math.random() * 1e6)); state.seedAt = Date.now(); }
@@ -1028,12 +1045,13 @@ const rateName = (r) => (r === 1 ? "Normal" : String(r));
 
 function mountControls(o) {
   const { pl, vd } = o, v = o.v(), touch = isPhone();
+  const K = (l) => (touch ? l.replace(/ \([^()]+\)$/, "") : l);  // touch: labels without the keyboard shortcut
   const tt = vd.textTracks && vd.textTracks[0], trEl = vd.querySelector("track");
   const chapters = (v.chapters || []).filter((c) => c && c.title != null).sort((a, b) => a.start - b.start);
-  const btn = (cls, tip, icon, extra = "") => `<button type="button" class="cx-b ${cls}" aria-label="${tip}" data-tip="${tip}" ${extra}>${pIcon(icon)}</button>`;
+  const btn = (cls, tip, icon, extra = "", inner = "") => `<button type="button" class="cx-b ${cls}" aria-label="${K(tip)}" data-tip="${K(tip)}" ${extra}>${pIcon(icon)}${inner}</button>`;
   const autoBtn = `<label class="cx-b cx-auto" data-tip="Autoplay"><input type="checkbox" id="autonext" role="switch" aria-label="Autoplay" ${ls.get("autonext", true) ? "checked" : ""}><span class="cx-sw"><b>${pIcon("play")}</b></span></label>`;
   const ccBtn = btn("cx-ccb", "Subtitles/closed captions (c)", "cc", 'aria-pressed="false"');
-  const gearBtn = btn("cx-gear", "Settings", "gear", 'aria-haspopup="menu"');
+  const gearBtn = btn("cx-gear", "Settings", "gear", 'aria-haspopup="menu"', `<span class="cx-hdg" aria-hidden="true">HD</span>`);
   const fsBtn = btn("cx-fsb", "Full screen (f)", "fs");
   const timeEl = `<div class="cx-time"><span class="cx-cur">0:00</span><span class="cx-sep"> / </span><span class="cx-dur">${fmtDur(v.duration || 0)}</span></div>`;
   const prog = `<div class="cx-prog" role="slider" aria-label="Seek" tabindex="0" aria-valuemin="0">
@@ -1046,11 +1064,11 @@ function mountControls(o) {
     <div class="cx-bezel"></div><div class="cx-spin"></div><div class="cx-note"></div>
     <div class="cx-grad-t"></div><div class="cx-grad"></div>
     <div class="cx-top"><div class="cx-title">${esc(v.title || "")}</div>${touch ? `<div class="cx-topr">${autoBtn}${ccBtn}${gearBtn}</div>` : ""}</div>
-    ${touch ? `<div class="cx-mid"><button type="button" class="cx-b cx-prev" aria-label="Previous video">${pIcon("prev")}</button><button type="button" class="cx-b cx-play cx-big" aria-label="Play">${pIcon("play")}</button><button type="button" class="cx-b cx-next cx-nextm" aria-label="Next video">${pIcon("next")}</button></div><div class="cx-hint" hidden>Double-tap left or right to skip 10 s</div>` : ""}
+    ${touch ? `<div class="cx-mid"><button type="button" class="cx-b cx-prev" aria-label="Previous video">${pIcon("prev")}</button><button type="button" class="cx-b cx-play cx-big" aria-label="Play">${pIcon("play")}</button><button type="button" class="cx-b cx-next cx-nextm" aria-label="Next video">${pIcon("next")}</button></div>` : ""}
     <div class="cx-picstall" hidden><i></i>Picture catching up</div><div class="cx-err" hidden></div>
     <div class="cx-bot">${touch ? "" : prog}
       <div class="cx-row">
-        ${touch ? `${timeEl}<span class="cx-sp"></span>${fsBtn}`
+        ${touch ? `${timeEl}<span class="cx-sp"><span class="cx-hint" hidden>Double-tap the sides to skip 10 s</span></span>${fsBtn}`
           : `${btn("cx-play", "Play (k)", "play")}${btn("cx-next", "Next (Shift+N)", "next")}
           <div class="cx-vol">${btn("cx-mute", "Mute (m)", "volHi")}<div class="cx-vs" role="slider" aria-label="Volume" aria-valuemin="0" aria-valuemax="100" tabindex="0"><div class="cx-vt"><i></i><b></b></div></div></div>
           ${timeEl}${chapters.length ? `<div class="cx-chap"><span class="cx-dot">•</span><span class="cx-cht"></span></div>` : ""}<span class="cx-sp"></span>
@@ -1083,7 +1101,7 @@ function mountControls(o) {
   const playing = () => hyb() && !P.a.paused;
   const ended = () => hyb() && P.a.ended;
   let hintShown = !!ls.get("dtapHint", 0);
-  let shownUntil = Date.now() + 3000, forced = false, over = false, scrub = null, menuPage = null, vdrag = false, lastPtr = "mouse", raf = 0, endT = null;
+  let shownUntil = Date.now() + 3000, forced = false, over = false, scrub = null, menuPage = null, vdrag = false, lastPtr = "mouse", raf = 0, endT = null, held = false;
 
   /* ---- actions: all on the sound; the picture follows (sync) ---- */
   const play = () => {
@@ -1176,7 +1194,9 @@ function mountControls(o) {
   function note(html) { E.note.innerHTML = html; E.note.classList.add("on"); clearTimeout(noteT); noteT = setTimeout(() => E.note.classList.remove("on"), 900); }
   function show(ms) { forced = false; shownUntil = Date.now() + (ms || (touch ? 3000 : 2500)); render(); if (touch && hyb() && !hintShown) hint(); }
   function hideNow() { forced = true; render(); }
-  const isHidden = () => !menuPage && !scrub && !vdrag && (forced || (playing() && !over && Date.now() > shownUntil));
+  const kbFocus = () => { const a = document.activeElement; try { return !!a && a !== pl && cx.contains(a) && a.matches(":focus-visible"); } catch (e) { return false; } };
+  // hold-2x: only the "2x" pill shows (like YouTube)
+  const isHidden = () => held || (!menuPage && !scrub && !vdrag && !kbFocus() && (forced || (playing() && !over && Date.now() > shownUntil)));
 
   /* ---- render ---- */
   let lastSec = -1, lastDur = -1, lastPlay = null, lastBuf = 0, bufSince = 0, stallSince = 0, stallReload = false;
@@ -1195,13 +1215,14 @@ function mountControls(o) {
     const st = ended() ? "replay" : p ? "pause" : "play";
     if (st !== lastPlay) {
       lastPlay = st;
-      for (const b of E.plays) { b.innerHTML = pIcon(st); const l = st === "replay" ? "Replay" : st === "pause" ? "Pause (k)" : "Play (k)"; b.setAttribute("aria-label", l); b.dataset.tip = l; }
+      for (const b of E.plays) { b.innerHTML = pIcon(st); const l = K(st === "replay" ? "Replay" : st === "pause" ? "Pause (k)" : "Play (k)"); b.setAttribute("aria-label", l); b.dataset.tip = l; }
     }
     if (E.prev) { const ok = !!o.prevItem(); E.prev.classList.toggle("dis", !ok); E.prev.setAttribute("aria-disabled", String(!ok)); }
     // the picture fell behind the sound (slow video stream): a small pill, never blocking; reload after 20 s
     const lag = hyb() && !scrub && !P.a.paused && document.visibilityState === "visible" && vd.readyState > 0 ? P.a.currentTime - vd.currentTime : 0;
     const now = Date.now();
-    if (lag > 2) { if (!stallSince) stallSince = now; } else if (lag < 1) { stallSince = 0; stallReload = false; }
+    // (either way: a picture stuck ahead of the sound, e.g. a hung seek, needs the reload too)
+    if (Math.abs(lag) > 2) { if (!stallSince) stallSince = now; } else if (Math.abs(lag) < 1) { stallSince = 0; stallReload = false; }
     const stalled = !!stallSince && now - stallSince > 3000 && now - stallSince < 15000;  // capped: a lasting drift is not news
     if (E.stall.hidden === stalled) E.stall.hidden = !stalled;
     if (stallSince && now - stallSince > 20000 && !stallReload) { stallReload = true; try { vd.load(); o.ytSeek(P.a.currentTime); } catch (e) {} }
@@ -1224,18 +1245,18 @@ function mountControls(o) {
   function renderVol() {
     if (!E.mute) return;
     const m = P.a.muted || P.a.volume === 0, x = m ? 0 : P.a.volume;
-    E.mute.innerHTML = pIcon(volIcon()); const l = m ? "Unmute (m)" : "Mute (m)"; E.mute.setAttribute("aria-label", l); E.mute.dataset.tip = l;
+    E.mute.innerHTML = pIcon(volIcon()); const l = K(m ? "Unmute (m)" : "Mute (m)"); E.mute.setAttribute("aria-label", l); E.mute.dataset.tip = l;
     E.vs.querySelector("i").style.width = `${x * 100}%`; E.vs.querySelector("b").style.left = `${x * 100}%`;
     E.vs.setAttribute("aria-valuenow", Math.round(x * 100));
   }
   function renderCC() {
-    for (const b of E.ccb) { b.setAttribute("aria-pressed", ccOn()); b.classList.toggle("off", !ccOk()); b.dataset.tip = ccOk() ? "Subtitles/closed captions (c)" : "Subtitles/closed captions unavailable"; }
+    for (const b of E.ccb) { b.setAttribute("aria-pressed", ccOn()); b.classList.toggle("off", !ccOk()); b.dataset.tip = K(ccOk() ? "Subtitles/closed captions (c)" : "Subtitles/closed captions unavailable"); }
   }
   function renderAuto() { for (const b of E.auto) { const on = autoOn(), cb = b.querySelector("input"); if (cb && cb.checked !== on) cb.checked = on; b.classList.toggle("on", on); b.dataset.tip = `Autoplay is ${on ? "on" : "off"}`; b.querySelector("b").innerHTML = pIcon(on ? "play" : "pause"); } }
   function renderFs() {
     const on = fsEl() === pl || pl.classList.contains("cx-pfs");
     pl.classList.toggle("cx-fs", on);
-    for (const b of E.fs) { b.innerHTML = pIcon(on ? "fsExit" : "fs"); const l = on ? "Exit full screen (f)" : "Full screen (f)"; b.setAttribute("aria-label", l); b.dataset.tip = l; }
+    for (const b of E.fs) { b.innerHTML = pIcon(on ? "fsExit" : "fs"); const l = K(on ? "Exit full screen (f)" : "Full screen (f)"); b.setAttribute("aria-label", l); b.dataset.tip = l; }
   }
   function renderTh() { if (!E.th) return; const on = o.isTheatre(); E.th.innerHTML = pIcon(on ? "theatreOff" : "theatre"); const l = on ? "Default view (t)" : "Theatre mode (t)"; E.th.setAttribute("aria-label", l); E.th.dataset.tip = l; }
   const chapterAt = (t) => { let c = null; for (const x of chapters) { if (x.start <= t + 0.01) c = x; else break; } return c ? c.title : ""; };
@@ -1319,7 +1340,7 @@ function mountControls(o) {
     if (page === "main") {
       rows.push(`<button type="button" class="cx-mi" data-go="cc">${pIcon("cc")}<span>Subtitles/CC</span><span class="v">${!ccOk() ? "Unavailable" : ccOn() ? "On" : "Off"}${ccOk() ? pIcon("chevR") : ""}</span></button>`);
       rows.push(`<button type="button" class="cx-mi" data-go="speed">${pIcon("speed")}<span>Playback speed</span><span class="v">${rateName(r)}${pIcon("chevR")}</span></button>`);
-      rows.push(`<div class="cx-mi static">${pIcon("hd")}<span>Quality</span><span class="v">720p</span></div>`);
+      rows.push(`<div class="cx-mi static">${pIcon("hd")}<span>Quality</span><span class="v">720p<sup class="cx-hdb">HD</sup></span></div>`);
     } else {
       rows.push(`<button type="button" class="cx-mi hd" data-go="main">${pIcon("chevL")}<span>${page === "speed" ? "Playback speed" : "Subtitles/CC"}</span></button>`);
       const opts = page === "speed" ? RATES.map((x) => [x, rateName(x), x === r]) : [[0, "Off", !ccOn()], [1, "On", ccOn()]];
@@ -1347,7 +1368,7 @@ function mountControls(o) {
   /* ---- tooltips (mouse only) ---- */
   function hideTip() { E.tip.hidden = true; }
   cx.addEventListener("pointerover", (e) => {
-    const b = e.target.closest("[data-tip]"); if (!b || e.pointerType !== "mouse" || menuPage) return;
+    const b = e.target.closest("[data-tip]"); if (!b || touch || e.pointerType !== "mouse" || menuPage) return;
     E.tip.textContent = b.dataset.tip; E.tip.hidden = false;
     const r = b.getBoundingClientRect(), pr = pl.getBoundingClientRect(), w = E.tip.offsetWidth;
     E.tip.style.left = `${Math.max(8, Math.min(pr.width - w - 8, r.left - pr.left + r.width / 2 - w / 2))}px`;
@@ -1355,11 +1376,13 @@ function mountControls(o) {
   });
   cx.addEventListener("pointerout", (e) => { if (e.target.closest("[data-tip]") && !(e.relatedTarget && e.target.closest("[data-tip]").contains(e.relatedTarget))) hideTip(); });
 
+  cx.addEventListener("focusin", () => { if (kbFocus()) show(); });  // Tab into the controls brings them up
+
   /* ---- buttons ---- */
   cx.addEventListener("click", (e) => {
     const b = e.target.closest("button"); if (!b || !cx.contains(b)) return;
     e.stopPropagation(); hideTip();
-    if (e.detail) b.blur();  // a mouse click: no focus ring, and k/space keep working on the page
+    if (e.detail) { try { pl.focus({ preventScroll: true }); } catch (x) { b.blur(); } }  // a mouse click: no focus ring; the keys keep driving the player
     const c = b.classList;
     if (c.contains("cx-play")) { const p = playing(); if (ended()) play(); else p ? pause() : play(); show(); }
     else if (c.contains("cx-next")) goNext(false);
@@ -1386,14 +1409,14 @@ function mountControls(o) {
      Listeners on #player in the capture phase see a gesture before the controls do, so the end of a hold or a seek
      tap is swallowed before it counts as a click (play/pause or show/hide). */
   const badge = $("#hold2x", pl);
-  let hold = null, held = false, eatUntil = 0, lastTap = null, chain = null, touchAt = 0;
+  let hold = null, eatUntil = 0, lastTap = null, chain = null, touchAt = 0;
   const eat = (e) => { if (e.cancelable) e.preventDefault(); e.stopPropagation(); };
   const hitRect = (e) => (e.target === E.hit || e.target === vd ? pl.getBoundingClientRect() : null);
   const endHold = () => {
     if (hold) clearTimeout(hold.t);
     hold = null;
     if (!held) return false;
-    held = false; badge.hidden = true; eatUntil = Date.now() + 500;
+    held = false; badge.hidden = true; eatUntil = Date.now() + 500; render();
     for (const k of ["pointerup", "mouseup", "touchend", "touchcancel", "blur"]) window.removeEventListener(k, endHold, true);
     const r = ls.get("rate", 1); P.a.playbackRate = r; try { vd.playbackRate = r; } catch (e) {}
     return true;
@@ -1406,7 +1429,7 @@ function mountControls(o) {
     if (hold) clearTimeout(hold.t);
     hold = { x: e.clientX, y: e.clientY, r, type: e.pointerType, moved: false, shown: !isHidden(), t: setTimeout(() => {
       if (!hold || hold.moved || !playing()) return;
-      held = true; badge.hidden = false;
+      held = true; badge.hidden = false; hideTip(); render();
       P.a.playbackRate = 2; try { vd.playbackRate = 2; } catch (x) {}
       // a release anywhere ends it (a mouse can leave the player while pressed)
       for (const k of ["pointerup", "mouseup", "touchend", "touchcancel", "blur"]) window.addEventListener(k, endHold, true);
@@ -1503,7 +1526,6 @@ function mountControls(o) {
   P.a.addEventListener("pause", onAPause);
 
   /* ---- keyboard (like YouTube; not while typing) ---- */
-  const inView = () => { const r = pl.getBoundingClientRect(); return r.bottom > r.height / 2 && r.top < window.innerHeight - r.height / 2; };
   const onKey = (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || !document.body.contains(pl)) return;
     const tg = e.target, k = e.key, inPl = !!tg && pl.contains(tg);
@@ -1511,6 +1533,8 @@ function mountControls(o) {
     if (tg && tg.closest && tg.closest("input, textarea, select, [contenteditable=''], [contenteditable='true']") && !sw) return;
     if ((k === " " || k === "Enter") && (sw || (tg && tg.closest && tg.closest("button, a, summary, [role=slider], [role=button], [tabindex='0']") && !inPl))) return;
     if (k === "Enter" && inPl) return;
+    // Space on a focused control presses it (Mute, CC, Settings...), like any button; on the picture it plays/pauses
+    if (k === " " && inPl && tg.closest && tg.closest("button, [role=button]")) return;
     if (E.vs && tg === E.vs && /^Arrow(Left|Right|Up|Down)$/.test(k)) {  // the focused volume slider: arrows change the volume
       const x = Math.round((P.a.muted ? 0 : P.a.volume) * 100) + (k === "ArrowRight" || k === "ArrowUp" ? 5 : -5);
       setVol(x / 100, false); show(); e.preventDefault(); e.stopPropagation(); return;
@@ -1522,7 +1546,7 @@ function mountControls(o) {
     else if (k === "l" || k === "L") seekBy(10, 10);
     else if (k === "ArrowLeft") seekBy(-5, 5);
     else if (k === "ArrowRight") seekBy(5, 5);
-    else if ((k === "ArrowUp" || k === "ArrowDown") && (inPl || fsEl() === pl || inView())) { const x = Math.round((P.a.muted ? 0 : P.a.volume) * 100) + (k === "ArrowUp" ? 5 : -5); setVol(x / 100, false); note(`${pIcon(volIcon())}${Math.max(0, Math.min(100, x))}%`); }
+    else if ((k === "ArrowUp" || k === "ArrowDown") && (inPl || fsEl() === pl)) { const x = Math.round((P.a.muted ? 0 : P.a.volume) * 100) + (k === "ArrowUp" ? 5 : -5); setVol(x / 100, false); note(`${pIcon(volIcon())}${Math.max(0, Math.min(100, x))}%`); }
     else if (k === "m" || k === "M") { toggleMute(); note(`${pIcon(volIcon())}${P.a.muted ? "Muted" : Math.round(P.a.volume * 100) + "%"}`); }
     else if (k === "f" || k === "F") toggleFs();
     else if ((k === "t" || k === "T") && !touch && !matchMedia("(max-width: 1000px)").matches) { o.theatre(); renderTh(); }
@@ -1550,7 +1574,11 @@ function mountControls(o) {
   document.addEventListener("fullscreenchange", onFs); document.addEventListener("webkitfullscreenchange", onFs);
   const vol0 = ls.get("vol", null); if (typeof vol0 === "number" && vol0 > 0 && vol0 <= 1) P.a.volume = vol0;
   renderVol(); renderCC(); renderAuto(); renderFs(); renderTh(); drawGaps(); render();
-  const onAuto = (e) => { if (e.target && e.target.id === "autonext") renderAuto(); };
+  const onAuto = (e) => {
+    if (!e.target || e.target.id !== "autonext") return;
+    renderAuto();
+    if (!E.end.hidden && ended()) showEnd(autoOn() && !!nextItem());
+  };
   /* sound stream failed after its retries: an in-player panel (the picture alone has no sound to fall back on) */
   const onAErr = (e) => {
     if (!same()) return;
@@ -1589,8 +1617,8 @@ function mountControls(o) {
 const playIcon = `<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>`;
 /* o: { tap: poster with the play button, cs: click-start poster (sound already started, waiting for the picture),
         np: unplayable poster, resume: 0..1 resume bar, iframe: YouTube iframe mode (floating theatre button) } */
-const playerHTML = (vid, o = {}) => `<div class="player" id="player" tabindex="-1"><div id="ytp"></div>${o.tap ? tapHTML(vid, o.resume) : ""}${o.cs ? `<div class="cx-poster" style="background-image:${posterBg(vid)}"><span class="cx-pspin"></span></div>` : ""}${o.np ? npHTML(vid) : ""}<div class="audio-cover" id="cover" hidden style="background-image:url(${thumbUrl(vid)})"><div><b>Playing in the background</b><span class="small">You can turn the screen off; the sound keeps going.</span><br><br><button class="btn" id="toVideo">${I.video}Switch to video</button></div></div>${o.iframe ? `<button class="theatre-btn" id="theatreBtn" aria-label="Theatre mode (t)" title="Theatre mode (t)"><svg viewBox="0 0 24 24"><path d="M2 6h20v12H2V6zm2 2v8h16V8H4z"/></svg></button>` : ""}<div class="hold2x" id="hold2x" hidden>2x <svg viewBox="0 0 24 24"><path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/></svg></div></div>`;
-const tapHTML = (vid, resume) => `<button class="tapplay" id="tapPlay" style="background-image:${posterBg(vid)}" aria-label="Play"><span class="pc">${playIcon}</span>${resume > 0 ? `<span class="rbar"><i style="width:${Math.min(100, resume * 100)}%"></i></span>` : ""}</button>`;
+const playerHTML = (vid, o = {}) => `<div class="player" id="player" tabindex="-1"><div id="ytp"></div>${o.tap ? tapHTML(vid, o.resume) : ""}${o.cs ? `<div class="cx-poster" data-poster="${vid}" style="background-image:${posterBg(vid)}"><span class="cx-pspin"></span></div>` : ""}${o.np ? npHTML(vid) : ""}<div class="audio-cover" id="cover" hidden style="background-image:url(${thumbUrl(vid)})"><div><b>Playing in the background</b><span class="small">You can turn the screen off; the sound keeps going.</span><br><br><button class="btn" id="toVideo">${I.video}Switch to video</button></div></div>${o.iframe ? `<button class="theatre-btn" id="theatreBtn" aria-label="Theatre mode (t)" title="Theatre mode (t)"><svg viewBox="0 0 24 24"><path d="M2 6h20v12H2V6zm2 2v8h16V8H4z"/></svg></button>` : ""}<div class="hold2x" id="hold2x" hidden>2x <svg viewBox="0 0 24 24"><path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/></svg></div></div>`;
+const tapHTML = (vid, resume) => `<button class="tapplay" id="tapPlay" data-poster="${vid}" style="background-image:${posterBg(vid)}" aria-label="Play"><span class="pc">${playIcon}</span>${resume > 0 ? `<span class="rbar"><i style="width:${Math.min(100, resume * 100)}%"></i></span>` : ""}</button>`;
 const npHTML = (vid) => `<div class="np-poster" style="background-image:url(${thumbUrl(vid)})"><div><span class="np-msg">Can't play here</span><a class="np-yt" href="https://www.youtube.com/watch?v=${vid}" target="_blank" rel="noopener">Open on YouTube</a></div></div>`;
 const unplayable = (v) => !!v && (v.live_status === "is_live" || v.live_status === "is_upcoming" || (v.availability && !/^(public|unlisted)$/.test(v.availability)) || (v.age_limit || 0) >= 18);
 const AV_TINTS = 8;
@@ -1721,6 +1749,7 @@ async function pageWatch(vid, tParam, my = navSeq) {
   /* --- player: YouTube iframe (video) ⇄ <audio> (background) --- */
   let ytp = null, vSession = Math.random().toString(36).slice(2), vPlayed = 0, vLast = null, vTimer = null, vLastSent = Date.now(), vSentPos = resumeAt || 0;
   let hybrid = false, ourSeek = 0, syncT = null, ytPauseAt = 0, wakeAt = 0, sysPauseAt = 0, userAt = 0, ctl = null;
+  let tightUntil = 0, stuckSince = 0, stuckTries = 0;  // lip sync: a closer match just after a start; a picture seek that hangs
   const native = () => ytp instanceof NativePlayer;
   const pipOn = () => native() && (document.pictureInPictureElement === ytp.v || ytp.v.webkitPresentationMode === "picture-in-picture");
   const showCover = () => { const c = $("#cover"); if (c) c.hidden = !sameAudio() || hybrid; document.body.classList.toggle("audio-cover", !!c && !c.hidden); P.miniVis(); };
@@ -1762,7 +1791,7 @@ async function pageWatch(vid, tParam, my = navSeq) {
     const pr = sameAudio() ? (P.a.paused ? P.resume() : null) : P.play(vinfo, at, qOrNull());
     if (pr) pr.catch(() => {});
     if (ytp && ytp.mute) { ytp.mute(); ytSeek(at || P.a.currentTime || 0); ytp.playVideo(); }
-    showCover(); sync();
+    tightUntil = Date.now() + 8000; showCover(); sync();
   };
   // back on the watch page while its sound plays (proxy: also when paused; the picture shows the spot and the controls drive the sound)
   if (hybridOk && !np && sameAudio() && (proxy || !P.a.paused || csLive())) setHybrid(true);
@@ -1772,14 +1801,26 @@ async function pageWatch(vid, tParam, my = navSeq) {
     if (!P.cur) { setHybrid(false); ytp.pauseVideo(); showCover(); return; }               // mini player was closed
     if (!sameAudio()) { go(`/v/${P.cur.vid}`); return; }                                  // audio moved on to the next video
     if (!ytp.isMuted()) ytp.mute();
-    const s2 = ytp.getPlayerState(), at = P.a.currentTime, yt = ytp.getCurrentTime();
+    // (native: the element's own paused flag, which turns before its "pause" event; a quick pause-play must not leave it paused)
+    const s0 = ytp.getPlayerState(), s2 = native() && s0 === 1 && ytp.v.paused ? 2 : s0, at = P.a.currentTime, yt = ytp.getCurrentTime();
     if (P.a.paused) { if (s2 === 1) ytp.pauseVideo(); return; }
-    if (s2 === 2 && Date.now() - ytPauseAt < 1500) return;                               // the user may be pausing
+    // (iframe only: the user may be pausing in YouTube's own UI; in proxy mode a paused picture is always our own pause)
+    if (!native() && s2 === 2 && Date.now() - ytPauseAt < 1500) return;
+    /* the native picture can hang in a seek (a seek into the last second, then a replay): seek again, then reload it */
+    if (native() && ytp.v.seeking && Math.abs(yt - at) > 2) {
+      if (!stuckSince) stuckSince = Date.now();
+      else if (Date.now() - stuckSince > 2000) {
+        stuckSince = Date.now(); stuckTries++;
+        try { if (stuckTries === 2 || stuckTries % 5 === 0) ytp.v.load(); } catch (e) {}
+        ytSeek(at); ytp.playVideo(); return;
+      }
+    } else { stuckSince = 0; if (s2 === 1) stuckTries = 0; }
     if (s2 !== 1 && s2 !== 3) { ytSeek(at); ytp.playVideo(); return; }
     if (s2 === 1) {
       const d = yt - at;
       if (!native() && Math.abs(d) > 2.5 && Date.now() - ourSeek > 4000 && Date.now() - wakeAt > 4000 && Date.now() - (P._seekAt || 0) > 4000) { P.seek(yt); ourSeek = Date.now(); return; }
-      if (Math.abs(d) > 0.6 && Date.now() - ourSeek > 1500) ytSeek(at + 0.2);
+      // a picture ahead goes back to the sound; one behind gets a little lead for the seek itself
+      if (Math.abs(d) > (Date.now() < tightUntil ? 0.3 : 0.6) && Date.now() - ourSeek > 1500) ytSeek(d > 0 ? at : at + 0.2);
       if (ytp.getPlaybackRate() !== P.a.playbackRate) ytp.setPlaybackRate(P.a.playbackRate);
     }
   };
@@ -1799,6 +1840,8 @@ async function pageWatch(vid, tParam, my = navSeq) {
   };
   document.addEventListener("ht:startfail", onStartFail);
   if (cs && cs.rejected) onStartFail();
+  // the sound (re)starts after loading or a stall: match the picture closely for a few seconds
+  P.a.addEventListener("playing", () => { if (hybrid && sameAudio()) tightUntil = Date.now() + 8000; }, { signal: lifeAc.signal });
   const onVis = () => {
     if (document.visibilityState !== "hidden" || !ytp || !ytp.getPlayerState) return;
     if (ctl) ctl.endHold();
@@ -1826,7 +1869,7 @@ async function pageWatch(vid, tParam, my = navSeq) {
       host: "https://www.youtube-nocookie.com", videoId: v.vid,
       playerVars: { start: resumeAt || 0, rel: 0, playsinline: 1, modestbranding: 1, autoplay: sameAudio() || hybridOk ? 0 : 1 },
       events: {
-        onReady: () => { if (alive() && hybrid) { ytp.mute(); ytSeek(P.a.currentTime || resumeAt || 0); ytp.playVideo(); sync(); } },
+        onReady: () => { if (alive() && hybrid) { ytp.mute(); ytSeek(P.a.currentTime || resumeAt || 0); ytp.playVideo(); tightUntil = Date.now() + 8000; sync(); } },
         onStateChange: (e) => {
           if (!alive()) return;
           if (hybrid) {
@@ -1856,6 +1899,7 @@ async function pageWatch(vid, tParam, my = navSeq) {
       vd.poster = thumbUrl(v.vid);
       const firstFrame = () => { if (vd.currentTime > 0) dropPoster(); };
       vd.addEventListener("playing", firstFrame); vd.addEventListener("timeupdate", firstFrame);
+      vd.addEventListener("error", dropPoster);  // no picture: the sound plays on, no endless spinner
       /* A seek in the picture's own UI (PiP window, iOS fullscreen) moves the sound; never an engine's own jump. */
       vd.addEventListener("seeking", () => {
         if (!hybrid || Date.now() - ourSeek < 800 || Date.now() - ytp.initSeekAt < 800 || (ctl && ctl.scrubbing())) return;
@@ -1976,7 +2020,7 @@ async function pageWatch(vid, tParam, my = navSeq) {
     const chapters = (v.chapters || []).filter((x) => x && x.title);
     const extra = [
       c.why ? `<p><b>${v.source === "ht" ? "Why HN loves it:" : "Why watch:"}</b> ${esc(c.why)}</p>` : "",
-      chapters.length ? `<div class="dsec"><h4>Chapters</h4><div class="chaps">${chapters.map((x) => `<button class="ts chap" data-t="${fmtTs(x.start)}"><span class="cth" style="background-image:url(${thumbUrl(v.vid)})"></span><b>${esc(x.title)}</b><span>${fmtTs(x.start)}</span></button>`).join("")}</div></div>` : "",
+      chapters.length ? `<div class="dsec"><h4>Chapters</h4><div class="chaps">${chapters.map((x) => `<button class="ts chap" data-t="${fmtTs(x.start)}"><b>${esc(x.title)}</b><span>${fmtTs(x.start)}</span></button>`).join("")}</div></div>` : "",
       ev && (ev.highlights || []).length ? `<div class="dsec"><h4>Key moments</h4><ul class="hl">${ev.highlights.map((h) => `<li><button class="ts" data-t="${fmtTs(h.t)}">${fmtTs(h.t)}</button> ${esc(h.note)}</li>`).join("")}</ul></div>` : "",
       ev ? `<div class="dsec rev"><h4>Agent review</h4><div class="evalhead"><span class="score">${(v.quality ?? 0).toFixed(1)}<small>/10</small></span><b>${esc(ev.verdict || "")}</b></div>
         <p>${esc(ev.reasoning || "")}</p>${ev.audience ? `<p class="small muted"><b>For:</b> ${esc(ev.audience)}</p>` : ""}${ev.hn_signal ? `<p class="small muted"><b>HN signal:</b> ${esc(ev.hn_signal)}</p>` : ""}
@@ -2109,7 +2153,7 @@ async function pageWatch(vid, tParam, my = navSeq) {
     const fixMore = () => { const db = $(".dbody", desc), dm = $(".dmore", desc); if (!dm) return; dm.hidden = desc.classList.contains("open") || !(db && db.scrollHeight > db.clientHeight + 1) && !$(".dx", desc); };
     desc.addEventListener("click", (e) => {
       if (e.target.closest("a, .ts, .dless")) { if (e.target.closest(".dless")) { e.stopPropagation(); desc.classList.remove("open"); renderDm(false); fixMore(); stick(); desc.scrollIntoView({ block: "nearest" }); } return; }
-      if (!desc.classList.contains("open") && !empty) openDesc();
+      if (!desc.classList.contains("open") && !empty) { openDesc(); if (e.detail) desc.blur(); }
     });
     const renderDm = (x) => { desc.querySelector(".dm").innerHTML = `${esc([v.views ? fmtViews(v.views) : "", v.upload_date ? (x ? fmtDate(v.upload_date) : dateAgo(v.upload_date)) : ""].filter(Boolean).join(" · "))}${tags.length ? ` <span class="dtags">${tags.slice(0, 3).map(tagLink).join(" ")}</span>` : ""}`; };
     desc.addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && e.target === desc && !desc.classList.contains("open") && !empty) { e.preventDefault(); openDesc(); } });
