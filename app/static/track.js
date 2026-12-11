@@ -347,6 +347,7 @@
   A.addEventListener("play", () => {
     if (!P.cur || !cur) return;
     cur.pauseHidden = false;
+    if (vsBackAt && now() - vsBackAt < 1500) { vsBackAt = 0; return; }  // the sound came back from the native full screen video: no new play
     log("play", cur.vid, A.currentTime, { src: "audio", vis: vis(), rate: A.playbackRate, ps: cur.ps, mode: modeNow(), muted: A.muted, vol: A.volume });
   });
   A.addEventListener("playing", () => {
@@ -366,6 +367,7 @@
   });
   A.addEventListener("pause", () => {
     if (!P.cur || !cur || now() - cur.t0 < 500) return;  // the pause a source change fires
+    if (P.vSound) { sample(cur, A.currentTime, true, A.playbackRate); return; }  // the sound moved to the <video> (below), it did not stop
     sample(cur, A.currentTime, true, A.playbackRate); segOut(cur); cut(cur);
     if (bgInfo) bgInfo.pauses++;
     cur.pauseHidden = vis() === "hidden";
@@ -389,6 +391,44 @@
     cur.ended = true; endedAt = now();
     log("ended", cur.vid, A.currentTime, { src: "audio", dur: durOf(cur) });
   }, true);
+
+  /* iPhone native full screen: the watch page's <video> is the sound (P.vSound) and its own controls drive it. Its
+     play/pause/seek/rate and coverage count for the same audio session (src audio, el video), so one play stays one. */
+  let vsBackAt = 0;
+  const vsHooked = new WeakSet();
+  const vsOn = (vd) => P.vSound === vd && P.cur && cur;
+  function hookVs(vd) {
+    if (vsHooked.has(vd)) return; vsHooked.add(vd);
+    vd.addEventListener("timeupdate", () => { if (vsOn(vd) && !vd.seeking) sample(cur, vd.currentTime, !vd.paused, vd.playbackRate); });
+    vd.addEventListener("play", () => {
+      if (!vsOn(vd)) return;
+      cur.pauseHidden = false;
+      log("play", cur.vid, vd.currentTime, { src: "audio", el: "video", vis: vis(), rate: vd.playbackRate, ps: cur.ps, mode: modeNow(), muted: vd.muted });
+    });
+    vd.addEventListener("pause", () => {
+      if (!vsOn(vd) || vd.ended) return;
+      sample(cur, vd.currentTime, true, vd.playbackRate); segOut(cur); cut(cur);
+      if (bgInfo) bgInfo.pauses++;
+      cur.pauseHidden = vis() === "hidden";
+      log("pause", cur.vid, vd.currentTime, { src: "audio", el: "video", vis: vis(), dur: durOf(cur), ps: cur.ps });
+    });
+    vd.addEventListener("seeking", () => {
+      if (!vsOn(vd)) return;
+      const to = vd.currentTime, from = cur.lastT;
+      segOut(cur); cut(cur); cur.lastT = null;
+      if (from == null || Math.abs(to - from) < 1) return;  // (the hand-over's own seek to the sound's second)
+      lastSeek = { at: now(), to };
+      log("seek", cur.vid, to, { src: "audio", el: "video", from: r1(from), to: r1(to), ps: cur.ps });
+    });
+    vd.addEventListener("ratechange", () => { if (vsOn(vd) && vd.playbackRate !== rateWas && vd.playbackRate > 0) { log("rate", cur.vid, vd.currentTime, { from: rateWas, to: vd.playbackRate, el: "video" }); rateWas = vd.playbackRate; } });
+  }
+  document.addEventListener("ht:vsound", (e) => {
+    const d = e.detail || {}, vd = d.vd; if (!vd) return;
+    if (d.on) { hookVs(vd); if (P.cur && cur) sample(cur, A.currentTime, !A.paused, A.playbackRate); return; }
+    // back to <audio>: the open interval goes on from the video's second; its play() is the same playback
+    if (P.cur && cur) { sample(cur, vd.currentTime, !vd.paused, vd.playbackRate); cur.lastT = vd.currentTime; }
+    vsBackAt = d.playing ? now() : 0;
+  });
 
   // the watch page's picture element (muted <video> of NativePlayer): errors, captions, fullscreen, picture-in-picture
   function hookVideo(vd) {

@@ -404,12 +404,15 @@ const P = {
     if (!("mediaSession" in navigator) || !navigator.mediaSession.setPositionState || !d || !isFinite(d)) return;
     try { navigator.mediaSession.setPositionState({ duration: d, position: Math.min(a.currentTime, d), playbackRate: a.playbackRate }); } catch (e) {}
   },
+  /* the element the sound comes from: <audio>, or the watch page's <video> while it plays in the iPhone's native full
+     screen (vSound, set by mountControls; the native controls then drive what is heard) */
+  el() { return this.vSound || this.a; },
   account() {  // accumulate time actually played. JS may sleep on a locked screen: an interval counts if it fits the elapsed wall clock
-    const t = this.a.currentTime, now = performance.now();
-    if (this.lastT != null && !this.a.paused) {
+    const m = this.el(), t = m.currentTime, now = performance.now();
+    if (this.lastT != null && !m.paused) {
       const d = t - this.lastT, wall = (now - (this.lastW || now)) / 1000;
-      if (d > 0 && d <= wall * (this.a.playbackRate || 1) + 3) {
-        const s = d / (this.a.playbackRate || 1);
+      if (d > 0 && d <= wall * (m.playbackRate || 1) + 3) {
+        const s = d / (m.playbackRate || 1);
         this.played += s;
         if (document.visibilityState === "hidden" || this.wasHidden) this.playedHidden += s;
       }
@@ -420,7 +423,7 @@ const P = {
   flush(beacon = false) {  // write to watch history
     if (!this.cur || !this.session) return;
     this.account();
-    const pos = this._seekT != null && Date.now() - this._seekAt < 20000 ? this._seekT : this.a.currentTime || this._start || 0, dur = (isFinite(this.a.duration) && this.a.duration) || this.cur.duration || null;
+    const pos = this.vSound ? this.vSound.currentTime : this._seekT != null && Date.now() - this._seekAt < 20000 ? this._seekT : this.a.currentTime || this._start || 0, dur = (isFinite(this.a.duration) && this.a.duration) || this.cur.duration || null;
     // nothing new since the last write of this session: send nothing (a handoff never writes a 0-second row)
     if (this.played === 0 && this.playedHidden === 0 && this._lastPos != null && this._lastSession === this.session && Math.abs(pos - this._lastPos) < 1) return;
     if (this.played === 0 && this.playedHidden === 0 && this._lastPos == null && !this._started && pos < 1) return;
@@ -510,13 +513,15 @@ function sendProgress(vid, body, beacon) {
   sk.addEventListener("change", () => { P._drag = false; const d = a.duration || (P.cur && P.cur.duration); if (d) P.seek((sk.value / 1000) * d); });
   if ("mediaSession" in navigator) {
     const ms = navigator.mediaSession, h = (k, f) => { try { ms.setActionHandler(k, f); } catch (e) {} };
-    h("play", () => P.resume()); h("pause", () => P.pause());
-    h("seekbackward", (d) => P.seek(a.currentTime - ((d && d.seekOffset) || 10)));
-    h("seekforward", (d) => P.seek(a.currentTime + ((d && d.seekOffset) || 10)));
-    h("seekto", (d) => { P.seek(d.seekTime); P.pos(); });
+    // (iPhone native full screen: the <video> is the sound, so the lock screen / Control Center buttons drive it)
+    const vs = () => P.vSound, vsSeek = (t) => { const v = vs(); try { v.currentTime = Math.max(0, Math.min(t, (v.duration || t + 1) - 0.25)); } catch (e) {} };
+    h("play", () => { if (vs()) vs().play().catch(() => {}); else P.resume(); }); h("pause", () => { if (vs()) vs().pause(); else P.pause(); });
+    h("seekbackward", (d) => { const s = (d && d.seekOffset) || 10; if (vs()) vsSeek(vs().currentTime - s); else P.seek(a.currentTime - s); });
+    h("seekforward", (d) => { const s = (d && d.seekOffset) || 10; if (vs()) vsSeek(vs().currentTime + s); else P.seek(a.currentTime + s); });
+    h("seekto", (d) => { if (vs()) { vsSeek(d.seekTime); return; } P.seek(d.seekTime); P.pos(); });
     // a watch page on screen moves itself to the next video (handoff: no stale page, no mini card flash, full screen kept)
     h("nexttrack", () => { if (!(document.visibilityState === "visible" && P.nextHook && P.nextHook())) P.next(); });
-    h("previoustrack", () => P.seek(0));
+    h("previoustrack", () => { if (vs()) vsSeek(0); else P.seek(0); });
   }
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") { P.hiddenAt = Date.now(); P.playingAtHide = P.playing(); P._bgSeen = false; P.account(); P.wasHidden = true; P.flush(true); return; }
@@ -1171,7 +1176,8 @@ function mountControls(o) {
 
   /* Full screen = the player fills the viewport with CSS (.cx-pfs). Where the browser allows it, <html> also goes
      element-fullscreen: <html> outlives the move to the next video (handoff rebuilds #player), so autoplay, Next and
-     Previous stay full screen like YouTube. The iPhone has no element fullscreen: the CSS layout alone. */
+     Previous stay full screen like YouTube. The iPhone has no element fullscreen: there the <video> goes into the
+     system's own full screen player (nfsOn below); the CSS layout alone only where neither exists. */
   const root = document.documentElement;
   let realFs = false;
   const setPfs = (on, quiet) => {
@@ -1182,8 +1188,53 @@ function mountControls(o) {
     renderFs(); show();
   };
   const canFs = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled) && !!(root.requestFullscreen || root.webkitRequestFullscreen);
+  /* iPhone: native video full screen. Its controls act on the <video> itself, so while it shows, the <video> is the
+     sound: unmuted, <audio> paused at the same second, sync() off (P.vSound). Leaving it (Done, swipe, lock, the end)
+     hands the time, play state and speed back to <audio> and mutes the picture again. All in the tap (iOS rule). */
+  const canNfs = !canFs && typeof vd.webkitEnterFullscreen === "function";
+  let nfsPauseAt = 0, nfsLate = 0;  // the picture's last pause in native full screen; a hand-back right after one (a lock?)
+  const nfsOn = () => {
+    if (!hyb()) play();  // not started yet: start the sound in this tap, then hand it to the picture
+    const t = P._seekT != null && Date.now() - P._seekAt < 3000 ? P._seekT : P.a.readyState < 1 ? P._start || 0 : P.a.currentTime;
+    const go = !P.a.paused && !P.a.ended;
+    try { vd.webkitEnterFullscreen(); } catch (e) { return false; }  // no metadata yet etc.: the CSS layout instead
+    P.vSound = vd; nfsPauseAt = 0; nfsLate = 0;
+    document.dispatchEvent(new CustomEvent("ht:vsound", { detail: { on: true, vd } }));  // before the pause: track.js keeps one session
+    try { if (Math.abs(vd.currentTime - t) > 0.25) vd.currentTime = t; } catch (e) {}
+    try { vd.playbackRate = P.a.playbackRate; } catch (e) {}
+    vd.muted = !!P.a.muted;
+    P.a.pause();  // not P.pause(): the sound only moved (wantPlay stays for the hand-back)
+    if (go) vd.play().catch(() => {}); else vd.pause();
+    return true;
+  };
+  const nfsOff = (why) => {
+    if (P.vSound !== vd) {  // already handed back: a lock right after a pause there was the OS's pause, keep the sound going
+      if (why === "hidden" && nfsLate && Date.now() - nfsLate < 1500 && hyb() && P.a.paused && !P.a.ended) { nfsLate = 0; P.resume().catch(() => {}); }
+      return;
+    }
+    const ended = vd.ended, t = vd.currentTime, r = vd.playbackRate;
+    // the OS pauses the picture when the screen locks (just before or after "hidden"): that pause is not the user's
+    const sysPause = !!nfsPauseAt && Date.now() - nfsPauseAt < 1500;
+    const go = ended || !vd.paused || (why === "hidden" && sysPause);
+    nfsLate = !go && sysPause ? Date.now() : 0;
+    P.vSound = null;
+    vd.muted = true;
+    if (r > 0 && r !== P.a.playbackRate && RATES.includes(r)) { ls.set("rate", r); P.a.playbackRate = r; P.ui(); }
+    // (playing: the sound just carries on; after the OS's lock pause track.js saw a pause, so <audio>'s play is logged)
+    document.dispatchEvent(new CustomEvent("ht:vsound", { detail: { on: false, vd, playing: ended || !vd.paused } }));
+    if (Math.abs(P.a.currentTime - t) > 0.3 || ended) P.seek(t);  // (an end: P.seek stops 0.5 s short, <audio> ends by itself)
+    if (go) { const pr = P.resume(); if (pr) pr.catch(() => {}); } else { P.wantPlay = false; vd.pause(); }
+    if (why !== "end" && vd.webkitDisplayingFullscreen) try { vd.webkitExitFullscreen(); } catch (e) {}
+    if (why !== "destroy") { o.sync(); render(); }
+  };
+  vd.addEventListener("pause", () => { if (P.vSound === vd) nfsPauseAt = Date.now(); });
+  vd.addEventListener("play", () => { if (P.vSound === vd) nfsPauseAt = 0; });
+  vd.addEventListener("timeupdate", () => { if (P.vSound === vd) { P.account(); if (Date.now() - P.lastSent > 15000) P.flush(); } });
+  vd.addEventListener("ended", () => { if (P.vSound === vd) nfsOff("ended"); });  // the end screen and autoplay run on <audio>
   const toggleFs = () => {
     if (fsEl()) { exitFs(); return; }  // onFs drops the layout
+    if (P.vSound === vd) { nfsOff("button"); return; }
+    if (canNfs && !pl.classList.contains("cx-pfs") && nfsOn()) return;
     if (canFs) {
       realFs = true; setPfs(true, true);
       const r = (root.requestFullscreen || root.webkitRequestFullscreen).call(root, { navigationUI: "hide" });
@@ -1310,8 +1361,9 @@ function mountControls(o) {
     trEl.addEventListener("load", chk); trEl.addEventListener("error", () => { pl.dataset.cc = "none"; renderCC(); });
     if (trEl.readyState === 2) chk(); else if (trEl.readyState === 3) pl.dataset.cc = "none";
   }
+  // native full screen (iPhone) shows the <track> itself, with the same on/off choice
   vd.addEventListener("webkitbeginfullscreen", () => vd.classList.remove("owncc"));
-  vd.addEventListener("webkitendfullscreen", () => { vd.classList.add("owncc"); o.sync(); });
+  vd.addEventListener("webkitendfullscreen", () => { vd.classList.add("owncc"); nfsOff("end"); o.sync(); });
 
   /* ---- progress bar: hover tooltip, drag to seek (the picture previews the drag) ---- */
   const tAt = (e) => { const r = E.prog.getBoundingClientRect(), d = dur(); return d ? Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * d : 0; };
@@ -1630,10 +1682,11 @@ function mountControls(o) {
   document.addEventListener("change", onAuto);
 
   return {
-    endHold, seekBy, show, toggle, toggleFs, setRate, setCC, openMenu, closeMenu, pendingT: () => pendingT,
+    endHold, seekBy, show, toggle, toggleFs, nfsOff, setRate, setCC, openMenu, closeMenu, pendingT: () => pendingT,
     scrubbing: () => !!scrub, theatre: renderTh,
     destroy() {
       cancelAnimationFrame(raf); clearInterval(tickIv); for (const k of MEV) P.a.removeEventListener(k, kick); clearInterval(prevIv); endHold(); stopCountdown(); closeMenu();
+      nfsOff("destroy");  // native full screen ends with its video (the sound goes back to <audio> first)
       if (P._keepFs) pl.classList.remove("cx-pfs");  // the next video's player keeps the screen (html.pfs, <html> fullscreen)
       else { const wasReal = realFs; setPfs(false, wasReal); if (wasReal && fsEl() === root) exitFs(); }
       menu.remove(); scrim.remove();
@@ -1835,6 +1888,7 @@ async function pageWatch(vid, tParam, my = navSeq) {
   if (hybridOk && !np && sameAudio() && (proxy || !P.a.paused || csLive())) setHybrid(true);
   const sync = () => {
     clearTimeout(syncT); if (!alive()) return; syncT = setTimeout(sync, 700);
+    if (P.vSound) return;  // iPhone native full screen: the picture is the sound, its own controls rule
     if (!hybrid || !ytp || !ytp.getPlayerState || (document.visibilityState !== "visible" && !pipOn()) || (ctl && ctl.scrubbing())) return;
     if (!P.cur) { setHybrid(false); ytp.pauseVideo(); showCover(); return; }               // mini player was closed
     if (!sameAudio()) { go(`/v/${P.cur.vid}`); return; }                                  // audio moved on to the next video
@@ -1882,7 +1936,7 @@ async function pageWatch(vid, tParam, my = navSeq) {
   P.a.addEventListener("playing", () => { if (hybrid && sameAudio()) tightUntil = Date.now() + 8000; }, { signal: lifeAc.signal });
   const onVis = () => {
     if (document.visibilityState !== "hidden" || !ytp || !ytp.getPlayerState) return;
-    if (ctl) ctl.endHold();
+    if (ctl) { ctl.endHold(); ctl.nfsOff("hidden"); }  // locked in native full screen: the sound goes back to <audio> first
     /* Hidden page (lock, app or tab switch): stop the muted picture so the sound is the page's only playing media. */
     if (hybrid) { if (!pipOn()) { sysPauseAt = Date.now(); try { ytp.pauseVideo(); } catch (e) {} } return; }
     if (!ls.get("autoBg", true) || !isPhone()) return;
@@ -1911,6 +1965,7 @@ async function pageWatch(vid, tParam, my = navSeq) {
         onStateChange: (e) => {
           if (!alive()) return;
           if (hybrid) {
+            if (P.vSound) return;  // iPhone native full screen: the picture is the sound itself (mountControls)
             /* The user paused the picture from outside our controls (PiP window, iOS fullscreen): pause the sound too.
                Never for a pause the OS makes when the screen locks, nor the one a double-click fullscreen causes. */
             if (e.data === 2) {
@@ -1940,7 +1995,7 @@ async function pageWatch(vid, tParam, my = navSeq) {
       vd.addEventListener("error", dropPoster);  // no picture: the sound plays on, no endless spinner
       /* A seek in the picture's own UI (PiP window, iOS fullscreen) moves the sound; never an engine's own jump. */
       vd.addEventListener("seeking", () => {
-        if (!hybrid || Date.now() - ourSeek < 800 || Date.now() - ytp.initSeekAt < 800 || (ctl && ctl.scrubbing())) return;
+        if (!hybrid || P.vSound || Date.now() - ourSeek < 800 || Date.now() - ytp.initSeekAt < 800 || (ctl && ctl.scrubbing())) return;
         if (!pipOn() && !vd.webkitDisplayingFullscreen) return;
         P.seek(vd.currentTime); ourSeek = Date.now();
       });
