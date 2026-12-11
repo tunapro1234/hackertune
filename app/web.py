@@ -207,7 +207,20 @@ async def video(request: Request, vid: str):
         "related": (await asyncio.to_thread(reco.similar, vid)) or (await asyncio.to_thread(
             reco.similar_text, f"{r['title'] or ''} {r['channel'] or ''}", 10, (vid,))),
         "state": dict(st) if st else {}, "chat": chat.messages(con, cid) if cid else [],
+        "chapters": _cached_chapters(vid),
     }
+
+
+def _cached_chapters(vid):
+    """Chapters for the player's progress bar, only from the yt-dlp meta cache (never a network call here)."""
+    try:
+        p = yt._cache_path(vid, "meta")
+        if not p.exists():
+            return []
+        return [{"start": int(c.get("start") or 0), "title": c.get("title") or ""}
+                for c in (json.loads(p.read_text()).get("chapters") or [])][:60]
+    except Exception:
+        return []
 
 
 @app.post("/api/video/{vid}/state")

@@ -312,7 +312,8 @@
     nextReason = null;
     return r;
   };
-  P.next = function () { nextReason = endedAt && now() - endedAt < 3000 ? "auto_next" : "next"; try { return pNext.apply(this, arguments); } finally { nextReason = null; } };
+  // auto: the watch page end screen countdown ran out
+  P.next = function (auto) { nextReason = auto === true || (endedAt && now() - endedAt < 3000) ? "auto_next" : "next"; try { return pNext.apply(this, arguments); } finally { nextReason = null; } };
   P.stop = function () { if (cur) quit(cur, "close"); cur = null; return pStop.apply(this, arguments); };
 
   const failAt = {};
