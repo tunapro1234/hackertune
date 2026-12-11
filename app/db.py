@@ -134,6 +134,9 @@ def init():
 
 @contextmanager
 def tx(con):
+    if con.in_transaction:  # nested (e.g. pipeline.fit_select inside agents.claim): the outer tx commits or rolls back
+        yield con
+        return
     con.execute("BEGIN IMMEDIATE")
     try:
         yield con

@@ -154,6 +154,77 @@ def claim(con, agent):
     return jid
 
 
+def has_work(con, agent):
+    """Would `ytctl next <agent>` get a job? Read-only approximation of claim(): returns the kind of work, or None."""
+    kinds = AGENTS[agent]
+    if con.execute("SELECT 1 FROM jobs WHERE status='sent' AND agent=? LIMIT 1", (agent,)).fetchone():
+        return "open"
+    for qk in [k for k in ("chanrev", "curate") if k in kinds]:
+        if con.execute("SELECT 1 FROM jobs WHERE kind=? AND status='queued' LIMIT 1", (qk,)).fetchone():
+            return qk
+    if not kinds & {"triage", "deep", "fit", "translate"} or pipeline.eval_budget_left(con) <= 0:
+        return None
+    if "triage" in kinds and con.execute("SELECT 1 FROM videos WHERE status='new' LIMIT 1").fetchone():
+        return "triage"
+    if "deep" in kinds and db.spent(con, ["deep"])[1] < config.DEEP_MAX_PER_DAY and \
+            con.execute("SELECT 1 FROM videos WHERE status='triage_pass' LIMIT 1").fetchone():
+        return "deep"
+    if "fit" in kinds and con.execute("""
+            SELECT 1 FROM user_channels uc JOIN videos v ON v.channel_id=uc.channel_id JOIN users u ON u.uid=uc.uid
+            LEFT JOIN user_video x ON x.uid=uc.uid AND x.vid=v.vid
+            WHERE ((v.source='sub' AND v.status='evaluated' AND v.quality >= ?) OR v.source='ht')
+              AND (x.fit IS NULL OR x.fit_version IS NOT u.profile_version)
+              AND COALESCE(x.hidden,0)=0 AND x.watched_at IS NULL LIMIT 1""",
+                                         (config.QUALITY_THRESHOLD - 1,)).fetchone():
+        return "fit"
+    if "translate" in kinds:
+        tried = db.kv_get(con, "translate_tried", {}) or {}
+        if any(tried.get(k, 0) < english.MAX_TRIES for k, _ in english._items(con)):
+            return "translate"
+    return None
+
+
+# Agents are woken only when there is work (Tuna/ada, 11 Dec 2026): an in-session timer that asks every 10 minutes
+# costs a full-context request each time even when the answer is "No jobs". The worker checks cheaply instead and
+# sends one bp message to an idle agent that has work; the agent then drains the queue with `ytctl next`.
+WAKE_EVERY = 60          # seconds between checks
+WAKE_GAP = 10 * 60       # at most one wake per agent per this many seconds
+_wake = {"at": 0}
+
+
+def wake(con):
+    now = time.time()
+    if now - _wake["at"] < WAKE_EVERY:
+        return
+    _wake["at"] = now
+    states = agent_states(30)
+    woken = db.kv_get(con, "agent_woken", {}) or {}
+    seen = db.kv_get(con, "agent_seen", {}) or {}
+    deep_left = None
+    for a in AGENTS:
+        if states.get(a) != "idle" or now - woken.get(a, 0) < WAKE_GAP:
+            continue
+        if now - (seen.get(a) or {}).get("at", 0) < 120:  # it just polled itself
+            continue
+        try:
+            work = has_work(con, a)
+        except Exception as e:
+            db.event(con, "wake", None, f"has_work({a}) failed: {e}")
+            continue
+        if not work:
+            continue
+        if work == "deep":  # one triage_pass video is one job: don't wake every eval agent for it
+            if deep_left is None:
+                deep_left = con.execute("SELECT COUNT(*) FROM videos WHERE status='triage_pass'").fetchone()[0]
+            if deep_left <= 0:
+                continue
+            deep_left -= 1
+        ok, ch, out = send(a, f"run {YTCTL} next {a} and follow the instructions")
+        woken[a] = now
+        db.event(con, "wake", None, f"woke {a} ({work}): {'ok' if ok else out[:120]}")
+    db.kv_set(con, "agent_woken", woken)
+
+
 def touch(con, agent, what="poll"):
     seen = db.kv_get(con, "agent_seen", {}) or {}
     seen[agent] = {"at": time.time(), "what": what}
@@ -172,6 +243,7 @@ def step(con):
             busy = True
     states = agent_states(60)
     db.kv_set(con, "agent_states", {"at": now, "states": states})
+    wake(con)
     return busy
 
 

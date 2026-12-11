@@ -18,17 +18,14 @@ def out(o):
     print(o if isinstance(o, str) else json.dumps(o, ensure_ascii=False, indent=1))
 
 
-CRON_DAYS = 6  # oturum zamanlayıcısı 7 günde düşer; 6 günde yeniletiriz
 
 
-def cmd_next(agent, wait=100):
+def cmd_next(agent, wait=20):
     if agent not in agents.AGENTS:
         out(f"unknown agent: {agent}")
         return 2
     con = db.connect()
     agents.touch(con, agent, "next")
-    crons = db.kv_get(con, "agent_cron", {}) or {}
-    renew = time.time() - (crons.get(agent) or 0) > CRON_DAYS * 86400
     t0 = time.time()
     jid = None
     while True:
@@ -36,12 +33,9 @@ def cmd_next(agent, wait=100):
         if jid or time.time() - t0 > wait:
             break
         time.sleep(5)
-    if renew:
-        print("!! RENEW THE TIMER: find your job with CronList, delete it with CronDelete, recreate it with CronCreate "
-              f"(cron '*/10 * * * *', prompt: 'run {agents.YTCTL} next {agent} and follow the instructions'), then run "
-              f"'{agents.YTCTL} cron-set {agent}'.\n")
     if not jid:
-        out("No jobs. End this turn with one short sentence; the timer will call you again.")
+        out("No jobs. End this turn with one short sentence; you will get a message when there is work. "
+            "If you still have a timer from before (CronList), delete it with CronDelete.")
         return 0
     out(agents.job_text(con, agents.job_get(con, jid)))
     print(f"\nWhen this job is finished (submit or fail), immediately run '{agents.YTCTL} next {agent}' again; "

@@ -22,7 +22,7 @@ try:
     ev = json.load(sys.stdin)
 except Exception:
     deny("kanca girdisi okunamadı")
-if ev.get("tool_name") in ("CronCreate", "CronList", "CronDelete", "ToolSearch"):
+if ev.get("tool_name") in ("CronList", "CronDelete", "ToolSearch"):  # no CronCreate: agents are woken by the worker
     sys.exit(0)
 if ev.get("tool_name") != "Bash":
     deny("Bu agent yalnızca Bash ile ytctl çalıştırabilir.")
