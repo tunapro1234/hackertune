@@ -207,14 +207,31 @@ function bindCards(root) {
    BACKGROUND LISTENING: an <audio> element + Media Session that keeps
    playing with the screen off
    ===================================================================== */
+/* Media events for telemetry: a document "htmedia" CustomEvent per play/pause/waiting/stalled/error and
+   background-pause-detected (sound stopped while the page was hidden without the user asking); problems also go to
+   the console. */
+function htMedia(type, m, extra) {
+  m = m || P.a;
+  const isA = m === P.a, err = type === "error" && m.error;
+  const detail = Object.assign({ type, el: isA ? "audio" : "video", vid: isA ? (P.cur && P.cur.vid) : m.dataset.vid, t: Math.round((m.currentTime || 0) * 10) / 10,
+    paused: m.paused, ready: m.readyState, net: m.networkState, rate: m.playbackRate, hidden: document.visibilityState === "hidden", ts: Date.now() },
+    err ? { code: m.error.code, message: m.error.message || "" } : {}, extra || {});
+  try { document.dispatchEvent(new CustomEvent("htmedia", { detail })); } catch (e) {}
+  if (!/^(play|pause|waiting)$/.test(type)) console.warn("[htmedia]", type, JSON.stringify(detail));
+}
+function watchMedia(m, on = () => true) {
+  for (const k of ["play", "pause", "waiting", "stalled", "error"]) m.addEventListener(k, () => { if (on()) htMedia(k, m); });
+}
+
 const P = {
-  a: $("#audio"), cur: null, queue: [], session: null, played: 0, playedHidden: 0, wasHidden: false, lastW: null, lastT: null, lastSent: 0, unlocked: false, auto: false,
+  a: $("#audio"), cur: null, wantPlay: false, pauseAsked: 0, hiddenAt: 0, playingAtHide: false, queue: [], session: null, played: 0, playedHidden: 0, wasHidden: false, lastW: null, lastT: null, lastSent: 0, unlocked: false, auto: false,
   rates: [1, 1.25, 1.5, 1.75, 2, 0.75],
   fmt() { return this.a.canPlayType('audio/mp4; codecs="mp4a.40.2"') ? "m4a" : "webm"; },
   // NOTE: on iOS play() must be called inside the user's tap, with no await in between.
   play(v, start = 0, queue = null, auto = false) {
     this.flush();
     this.cur = v; this.auto = auto; this.played = 0; this.playedHidden = 0; this.lastT = null; this.lastW = null;
+    this.wantPlay = true; this._errN = 0; this._pre = false; this._started = false;
     this.session = Math.random().toString(36).slice(2);
     if (queue) this.queue = queue.filter((q) => q.vid !== v.vid);
     const a = this.a;
@@ -237,7 +254,17 @@ const P = {
     if (!n) { toast("Nothing up next"); return; }
     this.play(n, 0, null);
   },
-  stop() { this.flush(); this.a.pause(); this.a.removeAttribute("src"); this.a.load(); this.cur = null; $("#mini").hidden = true; document.body.classList.remove("mini-on"); if ("mediaSession" in navigator) navigator.mediaSession.metadata = null; document.dispatchEvent(new CustomEvent("audiochange")); },
+  // a pause the user asked for (buttons, lock screen, the video's own controls); any other pause is the system's
+  pause() { this.wantPlay = false; this.pauseAsked = Date.now(); this.a.pause(); },
+  resume() { this.wantPlay = true; return this.a.play(); },
+  reload(t) {  // same item, fresh request (after a network error or a stall); keeps the history session
+    if (!this.cur) return;
+    const a = this.a; this._start = t;
+    a.src = `/api/audio/${this.cur.vid}.${this.fmt()}${t > 1 ? `#t=${Math.floor(t)}` : ""}`;
+    a.playbackRate = ls.get("rate", 1);
+    if (this.wantPlay) a.play().catch(() => {});
+  },
+  stop() { this.flush(); this.wantPlay = false; this.pauseAsked = Date.now(); this.a.pause(); this.a.removeAttribute("src"); this.a.load(); this.cur = null; $("#mini").hidden = true; document.body.classList.remove("mini-on"); if ("mediaSession" in navigator) navigator.mediaSession.metadata = null; document.dispatchEvent(new CustomEvent("audiochange")); },
   playing() { return !!this.cur && !this.a.paused; },
   seek(t) {  // some engines seek to the wrong place (end of file) in fragmented MP4: verified on 'seeked' and retried
     const d = this.a.duration; t = Math.max(0, isFinite(d) && d ? Math.min(t, d - 0.5) : t);
@@ -291,7 +318,8 @@ const P = {
     sendProgress(this.cur.vid, body, beacon);
   },
   unlock() {  // iOS: treat the audio element as user-started on the first tap, for the automatic switch when the screen locks
-    if (this.unlocked || this.cur) return; this.unlocked = true;
+    // (YouTube iframe only: the proxy player starts the sound in the tap itself, so no early src swaps there)
+    if (this.unlocked || this.cur || ytBlocked) return; this.unlocked = true;
     const a = this.a; a.muted = true;
     a.src = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=";
     const pr = a.play(); const done = () => { a.muted = false; if ((a.getAttribute("src") || "").startsWith("data:")) { a.pause(); a.removeAttribute("src"); } };
@@ -304,24 +332,52 @@ function sendProgress(vid, body, beacon) {
 }
 (() => {
   const a = P.a;
+  watchMedia(a, () => !!P.cur);
   a.addEventListener("timeupdate", () => {
     if (!P.cur) return;
     P.account(); P.tick();
     if (Date.now() - P.lastSent > 15000) P.flush();
     if (!P._posT || Date.now() - P._posT > 5000) { P._posT = Date.now(); P.pos(); }
+    if (P._errN && a.currentTime - P._errT > 60) P._errN = 0;
+    // warm the server's stream URL for the next item, so autoplay on a locked phone starts without a long silent gap
+    const d = a.duration, n = P.queue[0];
+    if (!P._pre && n && isFinite(d) && d - a.currentTime < 90 && ls.get("autonext", true)) {
+      P._pre = true; fetch(`/api/audio/${n.vid}.${P.fmt()}`, { headers: { Range: "bytes=0-1" } }).then((r) => r.body && r.body.cancel()).catch(() => {});
+    }
   });
+  a.addEventListener("playing", () => { if (P.cur) P._started = true; });
   a.addEventListener("loadedmetadata", () => { if (P._start > 1 && Math.abs(a.currentTime - P._start) > 3) P.seek(P._start); P.pos(); P.tick(); });
   a.addEventListener("seeked", () => {
     if (P._seekT == null || Date.now() - P._seekAt > 20000) return;
     if (Math.abs(a.currentTime - P._seekT) > 5 && P._seekTry < 3) { P._seekTry++; a.currentTime = P._seekT; } else P._seekT = null;
   });
-  a.addEventListener("play", () => { if (P.cur) { P.lastT = a.currentTime; P.tick(); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing"; document.dispatchEvent(new CustomEvent("audiochange")); } });
-  a.addEventListener("pause", () => { if (P.cur) { P.flush(); P.tick(); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused"; document.dispatchEvent(new CustomEvent("audiochange")); } });
+  a.addEventListener("play", () => { if (P.cur) { P.wantPlay = true; P.lastT = a.currentTime; P.tick(); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing"; document.dispatchEvent(new CustomEvent("audiochange")); } });
+  a.addEventListener("pause", () => {
+    if (!P.cur) return;
+    P.flush(); P.tick(); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused"; document.dispatchEvent(new CustomEvent("audiochange"));
+    if (document.visibilityState === "hidden" && !a.ended && Date.now() - P.pauseAsked > 1500 && !P._bgSeen) {
+      P._bgSeen = true; const since = Date.now() - P.hiddenAt;
+      htMedia("background-pause-detected", a, { sinceHidden: since });
+      // paused by the lock / app switch itself: try once to keep going (a call or Siri pauses later and is left alone)
+      if (since < 4000) setTimeout(() => { if (P.cur && a.paused && P.wantPlay && document.visibilityState === "hidden") a.play().then(() => htMedia("background-resume", a), (e) => htMedia("background-resume-failed", a, { message: e.message })); }, 400);
+    }
+  });
   a.addEventListener("ended", () => {
     if (!P.cur) return;
     if (P._seekT != null && Date.now() - P._seekAt < 20000 && isFinite(a.duration) && P._seekT < a.duration - 10) { a.currentTime = P._seekT; a.play().catch(() => {}); return; }  /* fake end */ P.flush(); if (ls.get("autonext", true) && P.queue.length) P.next(); else P.tick(); });
-  a.addEventListener("error", () => { if (P.cur && a.error) toast("Audio stream error (" + a.error.code + "). Try again."); });
-  $("#miniPlay").onclick = () => { if (!P.cur) return; a.paused ? a.play() : a.pause(); };
+  a.addEventListener("error", () => {
+    if (!P.cur || !a.error) return;
+    const t = a.currentTime || P._start || 0;
+    if ((P._errN = (P._errN || 0) + 1) <= 3) { P._errT = t; setTimeout(() => { if (P.cur && a.error) P.reload(t); }, 1000 * P._errN); return; }
+    toast("Audio stream error (" + a.error.code + "). Try again.");
+  });
+  // a stream that stopped delivering (e.g. a request that died while the phone was locked): fresh request, same spot
+  setInterval(() => {
+    if (!P.cur || a.paused || a.ended || !P._started) { P._stallAt = 0; return; }
+    if (P._stallPos !== a.currentTime || !P._stallAt) { P._stallPos = a.currentTime; P._stallAt = Date.now(); return; }
+    if (Date.now() - P._stallAt > 20000 && a.readyState < 3) { htMedia("stall-reload", a); P._stallAt = 0; P.reload(a.currentTime); }
+  }, 5000);
+  $("#miniPlay").onclick = () => { if (!P.cur) return; a.paused ? P.resume() : P.pause(); };
   $("#miniBack").onclick = () => P.seek(a.currentTime - 15);
   $("#miniFwd").onclick = () => P.seek(a.currentTime + 30);
   $("#miniNext").onclick = () => P.next();
@@ -332,14 +388,19 @@ function sendProgress(vid, body, beacon) {
   sk.addEventListener("change", () => { P._drag = false; const d = a.duration || (P.cur && P.cur.duration); if (d) P.seek((sk.value / 1000) * d); });
   if ("mediaSession" in navigator) {
     const ms = navigator.mediaSession, h = (k, f) => { try { ms.setActionHandler(k, f); } catch (e) {} };
-    h("play", () => a.play()); h("pause", () => a.pause());
+    h("play", () => P.resume()); h("pause", () => P.pause());
     h("seekbackward", (d) => P.seek(a.currentTime - ((d && d.seekOffset) || 15)));
     h("seekforward", (d) => P.seek(a.currentTime + ((d && d.seekOffset) || 30)));
     h("seekto", (d) => { P.seek(d.seekTime); P.pos(); });
     h("nexttrack", () => P.next());
     h("previoustrack", () => P.seek(0));
   }
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") { P.account(); P.wasHidden = true; P.flush(true); } else if (P.cur) { P.account(); P.flush(); } });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") { P.hiddenAt = Date.now(); P.playingAtHide = P.playing(); P._bgSeen = false; P.account(); P.wasHidden = true; P.flush(true); return; }
+    if (!P.cur) return;
+    P.account(); P.flush();
+    if (P.playingAtHide && a.paused && !a.ended && P.pauseAsked < P.hiddenAt && !P._bgSeen) htMedia("background-pause-detected", a, { onWake: true, hiddenMs: Date.now() - P.hiddenAt });
+  });
   window.addEventListener("pagehide", () => P.flush(true));
   const unlock = () => { P.unlock(); document.removeEventListener("touchend", unlock, true); document.removeEventListener("click", unlock, true); };
   document.addEventListener("touchend", unlock, true); document.addEventListener("click", unlock, true);
@@ -369,7 +430,9 @@ function loadYT() {
 class NativePlayer {
   constructor(id, o) {
     const vd = document.createElement("video"), ev = o.events || {}, start = (o.playerVars || {}).start || 0;
-    vd.id = id; vd.muted = true; vd.playsInline = true; vd.setAttribute("playsinline", ""); vd.preload = "metadata";
+    // muted as attribute too: an element that is never audible never competes with <audio> for the OS media session
+    vd.id = id; vd.muted = vd.defaultMuted = true; vd.setAttribute("muted", ""); vd.playsInline = true; vd.setAttribute("playsinline", ""); vd.preload = "metadata";
+    vd.dataset.vid = o.videoId; watchMedia(vd);
     vd.controls = true; vd.setAttribute("controlslist", "nodownload noplaybackrate noremoteplayback"); vd.disablePictureInPicture = false;
     vd.poster = thumbUrl(o.videoId); vd.src = `/api/audio/${o.videoId}.mp4`;
     // captions from YouTube's caption track, through the server; turned on/off with the player's CC button, remembered
@@ -382,7 +445,8 @@ class NativePlayer {
     const set = (st) => { if (st === this.st) return; this.st = st; if (ev.onStateChange) ev.onStateChange({ data: st, target: this }); };
     vd.addEventListener("playing", () => set(1)); vd.addEventListener("pause", () => set(2));
     vd.addEventListener("ended", () => set(0)); vd.addEventListener("waiting", () => set(3));
-    vd.addEventListener("loadedmetadata", () => { if (start && vd.currentTime < 1) vd.currentTime = start; }, { once: true });
+    this.initSeekAt = 0;
+    vd.addEventListener("loadedmetadata", () => { if (start && vd.currentTime < 1) { this.initSeekAt = Date.now(); vd.currentTime = start; } }, { once: true });
     setTimeout(() => { if (ev.onReady) ev.onReady({ target: this }); }, 0);
   }
   getPlayerState() { return this.st; }
@@ -709,10 +773,34 @@ function chatBox({ kind, vid, title, intro, suggestions, onChange, messages }) {
 }
 
 /* ---------- watch ---------- */
+const playerHTML = (vid, tap) => `<div class="player" id="player"><div id="ytp"></div>${tap ? `<button class="tapplay" id="tapPlay" style="background-image:url(${thumbUrl(vid)})" aria-label="Play"><span class="pc"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></span><span class="pt">${isPhone() ? "Keeps playing with the screen off" : "Play"}</span></button>` : ""}<div class="audio-cover" id="cover" hidden style="background-image:url(${thumbUrl(vid)})"><div><b>Playing in the background</b><span class="small">You can turn the screen off; the sound keeps going.</span><br><br><button class="btn" id="toVideo">${I.video}Switch to video</button></div></div><button class="theatre-btn" id="theatreBtn" aria-label="Theatre mode (t)" title="Theatre mode (t)"><svg viewBox="0 0 24 24"><path d="M2 6h20v12H2V6zm2 2v8h16V8H4z"/></svg></button><div class="hold2x" id="hold2x" hidden>2× <svg viewBox="0 0 24 24"><path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/></svg></div></div>`;
 async function pageWatch(vid, tParam) {
-  main.innerHTML = `<div class="watch"><div><div class="player skel"></div></div><div></div></div>`;
+  /* Proxy player: the play button needs nothing from the server, so it is on screen at once and works while
+     /api/video is slow or failing. A tap before the details arrive starts the sound in the tap (iOS rule); the rest
+     of the page joins it when they arrive, keeping this same player node. */
+  const early = ytBlocked && !(P.cur && P.cur.vid === vid);
+  let earlyTap = false;
+  main.innerHTML = early ? `<div class="watch${ls.get("theatre", false) ? " theatre" : ""}"><div class="wmain">${playerHTML(vid, true)}</div><div></div></div>` : `<div class="watch"><div><div class="player skel"></div></div><div></div></div>`;
+  if (early) $("#tapPlay").onclick = () => {
+    earlyTap = true; $("#tapPlay").remove();
+    const pr = P.play({ vid, title: vid }, tParam || 0, null); if (pr) pr.catch(() => {});
+  };
   const ytOk = loadYT().then(() => true, () => false);
-  const v = await api(`/api/video/${encodeURIComponent(vid)}`);
+  const path = location.pathname;
+  let v;
+  for (let i = 0; ; i++) {
+    // a hung request never rejects: cap each try so the retry (and the error) can happen
+    const sig = window.AbortSignal && AbortSignal.timeout ? { signal: AbortSignal.timeout(12000) } : {};
+    try { v = await api(`/api/video/${encodeURIComponent(vid)}`, sig); break; } catch (e) {
+      if (location.pathname !== path) return;
+      if (i < 2 && !/not in the catalog|Couldn't load/.test(e.message)) { await new Promise((r) => setTimeout(r, 1500 * (i + 1))); continue; }
+      if (!early) throw e;
+      $(".wmain").insertAdjacentHTML("beforeend", `<div class="empty">Couldn't load the details: ${esc(e.message)}</div>`);
+      return;
+    }
+  }
+  if (location.pathname !== path) return;  // the user moved on while it loaded
+  const keep = early && $("#player");
   const proxy = !(await ytOk);  // YouTube unreachable: picture and sound both come through this server (always hybrid)
   document.title = `${v.title} - ${TITLE}`;
   const c = v.card || {}, ev = v.eval, ht = v.ht && v.ht.hn, st = v.state || {};
@@ -725,9 +813,9 @@ async function pageWatch(vid, tParam) {
   const queue = v.related.map((r) => ({ vid: r.vid, title: r.title, channel: r.channel, duration: r.duration }));
   const autoBg = ls.get("autoBg", true);
   const hybridOk = proxy || (isPhone() && autoBg);  // on phones: sound from <audio>, picture from a muted iframe (sound keeps going when locked)
-  main.innerHTML = `<div class="watch">
+  main.innerHTML = `<div class="watch${ls.get("theatre", false) ? " theatre" : ""}">
     <div class="wmain">
-      <div class="player" id="player"><div id="ytp"></div>${hybridOk && !(P.cur && P.cur.vid === v.vid) ? `<button class="tapplay" id="tapPlay" style="background-image:url(${thumbUrl(v.vid)})" aria-label="Play"><span class="pc"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></span><span class="pt">${isPhone() ? "Keeps playing with the screen off" : "Play"}</span></button>` : ""}<div class="audio-cover" id="cover" hidden style="background-image:url(${thumbUrl(v.vid)})"><div><b>Playing in the background</b><span class="small">You can turn the screen off; the sound keeps going.</span><br><br><button class="btn" id="toVideo">${I.video}Switch to video</button></div></div></div>
+      ${playerHTML(v.vid, hybridOk && !(P.cur && P.cur.vid === v.vid))}
       <div class="wbody">
       <h1 class="wtitle">${esc(v.title)}</h1>
       <div class="wrow">
@@ -770,6 +858,11 @@ async function pageWatch(vid, tParam) {
       <div id="rels">${v.related.map((r) => `<a class="rel" href="/v/${r.vid}" data-link><span class="thumb">${thumb(r.vid)}${r.duration ? `<span class="dur">${fmtDur(r.duration)}</span>` : ""}</span><span><span class="t">${esc(r.title)}</span><span class="m">${esc(r.channel || "")}</span><span class="m">${esc(metaLine(r))}</span></span></a>`).join("")}</div>
     </aside>
   </div>`;
+  if (keep) $("#player").replaceWith(keep);
+  if (earlyTap && P.cur && P.cur.vid === v.vid) {  // tapped before the details came: give the sound its title, queue and resume point
+    P.cur = vinfo; P.queue = queue; P.meta(); P.ui();
+    if (resumeAt && tParam == null && P.a.currentTime < 10) P.seek(resumeAt);
+  }
   const cb = chatBox({
     kind: "video", vid: v.vid, title: "Talk about this video", messages: v.chat,
     intro: "Ask anything about the video: a summary, whether a claim holds up, an explanation of a part, what to watch next. I read the transcript and the HN comments. Say “more videos like this” and I'll update your algorithm too.",
@@ -782,7 +875,9 @@ async function pageWatch(vid, tParam) {
   /* --- player: YouTube iframe (video) ⇄ <audio> (background) --- */
   let ytp = null, vSession = Math.random().toString(36).slice(2), vPlayed = 0, vLast = null, vTimer = null, vLastSent = Date.now(), vSentPos = resumeAt || 0;
   const sameAudio = () => P.cur && P.cur.vid === v.vid;
-  let hybrid = false, ourSeek = 0, syncT = null, ytPauseAt = 0;
+  let hybrid = false, ourSeek = 0, syncT = null, ytPauseAt = 0, wakeAt = 0, sysPauseAt = 0, userAt = 0;
+  const native = () => ytp instanceof NativePlayer;
+  const pipOn = () => native() && (document.pictureInPictureElement === ytp.v || ytp.v.webkitPresentationMode === "picture-in-picture");
   const showCover = () => { $("#cover").hidden = !sameAudio() || hybrid; };
   const vAccount = () => { if (hybrid) return; if (!ytp || !ytp.getCurrentTime) return; const t = ytp.getCurrentTime(); if (vLast != null && ytp.getPlayerState() === 1) { const d = t - vLast; if (d > 0 && d < 5) vPlayed += d; } vLast = t; };
   const vFlush = (beacon = false) => {
@@ -818,7 +913,8 @@ async function pageWatch(vid, tParam) {
   const startHybrid = (t0) => {
     setHybrid(true); const tp = $("#tapPlay"); if (tp) tp.remove();
     const at = typeof t0 === "number" ? t0 : resumeAt;
-    const pr = sameAudio() ? (P.a.paused ? P.a.play() : null) : P.play(vinfo, at, queue);
+    if (sameAudio() && typeof t0 === "number" && Math.abs(P.a.currentTime - t0) > 1) P.seek(t0);
+    const pr = sameAudio() ? (P.a.paused ? P.resume() : null) : P.play(vinfo, at, queue);
     if (pr) pr.catch(() => {});
     if (ytp && ytp.mute) { ytp.mute(); ytSeek(at || P.a.currentTime || 0); ytp.playVideo(); }
     showCover(); sync();
@@ -826,7 +922,7 @@ async function pageWatch(vid, tParam) {
   if (hybridOk && sameAudio() && !P.a.paused) setHybrid(true);  // back on the watch page while its sound plays
   const sync = () => {
     clearTimeout(syncT); syncT = setTimeout(sync, 700);
-    if (!hybrid || !ytp || !ytp.getPlayerState || document.visibilityState !== "visible") return;
+    if (!hybrid || !ytp || !ytp.getPlayerState || (document.visibilityState !== "visible" && !pipOn())) return;
     if (!P.cur) { setHybrid(false); ytp.pauseVideo(); showCover(); return; }               // mini player was closed
     if (!sameAudio()) { go(`/v/${P.cur.vid}`); return; }                                  // audio moved on to the next video
     if (!ytp.isMuted()) ytp.mute();
@@ -836,12 +932,14 @@ async function pageWatch(vid, tParam) {
     if (st !== 1 && st !== 3) { ytSeek(at); ytp.playVideo(); return; }
     if (st === 1) {
       const d = yt - at;
-      if (Math.abs(d) > 2.5 && Date.now() - ourSeek > 4000) { P.seek(yt); ourSeek = Date.now(); return; }  // the user seeked in the video
+      // the user seeked in YouTube's player (the proxied video reports its seeks itself, see "seeking" below). Not
+      // right after a wake or a seek of the sound (mini player, lock screen, timestamps): then the picture is behind
+      if (!native() && Math.abs(d) > 2.5 && Date.now() - ourSeek > 4000 && Date.now() - wakeAt > 4000 && Date.now() - (P._seekAt || 0) > 4000) { P.seek(yt); ourSeek = Date.now(); return; }
       if (Math.abs(d) > 0.6 && Date.now() - ourSeek > 1500) ytSeek(at + 0.2);
       if (ytp.getPlaybackRate() !== P.a.playbackRate) ytp.setPlaybackRate(P.a.playbackRate);
     }
   };
-  const onWake = () => { if (document.visibilityState === "visible" && hybrid) { ourSeek = 0; sync(); } };
+  const onWake = () => { if (document.visibilityState === "visible" && hybrid) { wakeAt = Date.now(); ourSeek = 0; sync(); } };
   document.addEventListener("visibilitychange", onWake);
   if ($("#tapPlay")) $("#tapPlay").onclick = startHybrid;
   $("#bgBtn").onclick = () => { if (hybrid) { toast("Already playing as audio; you can turn the screen off"); return; } if (sameAudio()) { toast("Already playing in the background"); return; } toAudio(false); toast("Playing in the background. You can turn the screen off"); };
@@ -850,8 +948,15 @@ async function pageWatch(vid, tParam) {
   $("#autonext").onchange = (e) => ls.set("autonext", e.target.checked);
   document.addEventListener("audiochange", showCover);
   showCover();
-  const onVis = () => {  // when the phone locks or the app switches the video stops; switch to audio at that moment
-    if (document.visibilityState !== "hidden" || !ls.get("autoBg", true) || !isPhone() || !ytp || !ytp.getPlayerState) return;
+  const onVis = () => {
+    if (document.visibilityState !== "hidden" || !ytp || !ytp.getPlayerState) return;
+    endHold();
+    /* Hidden page (lock, app or tab switch): stop the muted picture so the sound is the page's only playing media. iOS
+       stops a playing video itself on lock and would otherwise take the page's media session down with it; it also
+       stops the 720p download competing with the sound. sync() restarts the picture on return; not in PiP. */
+    if (hybrid) { if (!pipOn()) { sysPauseAt = Date.now(); try { ytp.pauseVideo(); } catch (e) {} } return; }
+    // YouTube's iframe: when the phone locks the video stops; switch to audio at that moment
+    if (!ls.get("autoBg", true) || !isPhone()) return;
     if (ytp.getPlayerState() === 1 && !sameAudio()) { const pr = toAudio(true); if (pr) pr.catch(() => {}); }
   };
   document.addEventListener("visibilitychange", onVis);
@@ -864,25 +969,125 @@ async function pageWatch(vid, tParam) {
         onReady: () => { if (hybrid) { ytp.mute(); ytSeek(P.a.currentTime || resumeAt || 0); ytp.playVideo(); sync(); } },
         onStateChange: (e) => {
           if (hybrid) {
-            if (e.data === 2) ytPauseAt = Date.now();
-            if (e.data === 2) setTimeout(() => {  // if the user paused the video, pause the audio too (wait to tell it apart from a lock-screen pause)
-              if (hybrid && document.visibilityState === "visible" && ytp.getPlayerState() === 2 && !P.a.paused && Date.now() - ourSeek > 1500) P.a.pause();
-            }, 700);
-            if (e.data === 1 && P.a.paused && document.visibilityState === "visible") P.a.play().catch(() => {});
+            /* The user paused the picture (its controls, keyboard, PiP window): pause the sound too. Never for a pause
+               the OS makes when the screen locks: ours on hide (sysPauseAt), or one that the page hiding follows. A
+               touch on the player just before means the user; else wait and check the page stayed visible. */
+            if (e.data === 2) {
+              const at = ytPauseAt = Date.now();
+              if (Date.now() - sysPauseAt < 1000 || P.a.paused) return;
+              if (pipOn() || (native() && document.visibilityState === "visible" && Date.now() - userAt < 1500)) { P.pause(); return; }
+              setTimeout(() => {
+                if (hybrid && document.visibilityState === "visible" && P.hiddenAt < at && Date.now() - wakeAt > 2000 && ytp.getPlayerState() === 2 && !P.a.paused && Date.now() - ourSeek > 1500) P.pause();
+              }, 700);
+            }
+            if (e.data === 1 && P.a.paused && (document.visibilityState === "visible" || pipOn())) P.resume().catch(() => {});
             return;
           }
+          if (proxy && e.data === 1) { startHybrid(ytp.getCurrentTime()); return; }  // the proxied picture has no sound: its play button starts the sound
           if (e.data === 1) { vLast = ytp.getCurrentTime(); if (sameAudio() && !P.a.paused) P.a.pause(); clearInterval(vTimer); vTimer = setInterval(() => { vAccount(); if (Date.now() - vLastSent > 15000) vFlush(); }, 1000); }
           else { clearInterval(vTimer); if (e.data === 2 || e.data === 0) vFlush(); }
           if (e.data === 0 && ls.get("autonext", true) && queue[0]) go(`/v/${queue[0].vid}`);
         },
       },
     });
+    /* A seek the user makes in the video's own controls moves the sound. Only right after a touch/click/key on the
+       player (or from the PiP window): engines also jump by themselves in this fragmented MP4 (WebKit lands at the
+       end or start after a resume), and that must never drag the sound along. Ours are marked by ytSeek. */
+    if (native()) ytp.v.addEventListener("seeking", () => {
+      if (!hybrid || Date.now() - ourSeek < 800 || Date.now() - ytp.initSeekAt < 800) return;
+      if (Date.now() - userAt > 4000 && !pipOn()) return;
+      P.seek(ytp.v.currentTime); ourSeek = Date.now();
+    });
   });
+
+  /* Gestures on the proxied picture (like YouTube's app): press and hold = 2x while held, double tap on the left/right
+     third = -/+10 s. Listeners sit on #player in the capture phase, ahead of the video's built-in controls, so the
+     end of a hold or a seek tap is swallowed before the controls see it as a tap (play/pause). */
+  const pl = $("#player"), badge = $("#hold2x");
+  let hold = null, held = false, eatUntil = 0, lastTap = null, chain = null, touchAt = 0;
+  const eat = (e) => { if (e.cancelable) e.preventDefault(); e.stopPropagation(); };
+  const videoRect = (e) => {  // the picture minus the controls bar at the bottom
+    if (!native() || e.target !== ytp.v) return null;
+    const r = ytp.v.getBoundingClientRect();
+    return e.clientY < r.bottom - 56 ? r : null;
+  };
+  const endHold = () => {
+    if (hold) clearTimeout(hold.t);
+    hold = null;
+    if (!held) return false;
+    held = false; badge.hidden = true; eatUntil = Date.now() + 500;
+    for (const k of ["pointerup", "mouseup", "touchend", "touchcancel", "blur"]) window.removeEventListener(k, endHold, true);
+    P.a.playbackRate = ls.get("rate", 1); if (ytp && ytp.setPlaybackRate) ytp.setPlaybackRate(P.a.playbackRate);
+    return true;
+  };
+  const seekBy = (s, total) => {
+    const cur = sameAudio() ? P.a.currentTime : ytp.getCurrentTime(), d = (sameAudio() && P.a.duration) || ytp.getDuration() || Infinity;
+    const t = Math.max(0, Math.min(cur + s, d - 1));
+    if (sameAudio()) P.seek(t);
+    ytSeek(t);
+    $$(".dtap", pl).forEach((x) => x.remove());
+    const el = document.createElement("div"); el.className = "dtap " + (s < 0 ? "l" : "r");
+    el.innerHTML = `<span>${s < 0 ? "«" : ""} ${Math.abs(total)} s ${s > 0 ? "»" : ""}</span>`;
+    pl.appendChild(el); setTimeout(() => el.remove(), 700);
+  };
+  for (const k of ["pointerdown", "pointerup", "touchstart", "touchmove", "touchend", "keydown", "wheel"]) pl.addEventListener(k, () => { userAt = Date.now(); if (k === "touchstart") touchAt = userAt; }, { capture: true, passive: true });
+  pl.addEventListener("pointerdown", (e) => {
+    if (held || (e.pointerType === "mouse" && e.button !== 0)) return;
+    const r = videoRect(e); if (!r) return;
+    if (hold) clearTimeout(hold.t);
+    hold = { x: e.clientX, y: e.clientY, r, type: e.pointerType, moved: false, t: setTimeout(() => {
+      if (!hold || hold.moved || !hybrid || P.a.paused) return;
+      held = true; badge.hidden = false;
+      P.a.playbackRate = 2; ytp.setPlaybackRate(2);
+      // a release anywhere ends it (a mouse can leave the player while pressed)
+      for (const k of ["pointerup", "mouseup", "touchend", "touchcancel", "blur"]) window.addEventListener(k, endHold, true);
+      if (navigator.vibrate) try { navigator.vibrate(10); } catch (e) {}
+    }, 450) };
+  }, true);
+  pl.addEventListener("pointermove", (e) => {
+    if (hold && !held && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > 12) { hold.moved = true; clearTimeout(hold.t); }
+  }, true);
+  const onEnd = (e) => {
+    const h = hold;
+    // touch: a pointercancel comes when the browser takes over (long press menu); the finger is still down, keep holding
+    if (e.type === "pointercancel" && e.pointerType === "touch") return;
+    if (endHold()) { eat(e); return; }
+    if (e.type === "pointerup" && e.pointerType === "touch" && h && !h.moved) {  // double tap on the sides
+      const side = h.x < h.r.left + h.r.width / 3 ? -1 : h.x > h.r.right - h.r.width / 3 ? 1 : 0, now = Date.now();
+      if (side && chain && chain.side === side && now < chain.until) { chain.total += 10; chain.until = now + 700; seekBy(10 * side, chain.total); eatUntil = now + 400; }
+      else if (side && lastTap && lastTap.side === side && now - lastTap.t < 320) {
+        chain = { side, total: 10, until: now + 700 }; seekBy(10 * side, 10); eatUntil = now + 400;
+        // engines whose controls toggle play on a single tap paused on the first tap of the pair: undo that
+        if (lastTap.playing && P.a.paused && sameAudio()) { P.resume().catch(() => {}); ytp.playVideo(); }
+        lastTap = null;
+      } else { lastTap = side ? { side, t: now, playing: hybrid && !P.a.paused } : null; chain = null; }
+    }
+    if (Date.now() < eatUntil) eat(e);
+  };
+  for (const k of ["pointerup", "pointercancel", "touchend", "touchcancel", "mouseup", "click", "dblclick"]) pl.addEventListener(k, onEnd, true);
+  pl.addEventListener("contextmenu", (e) => { if (held || hold || Date.now() - touchAt < 1500) e.preventDefault(); }, true);
+
+  /* theatre mode (desktop): the player spans the content width; a CSS-only layout switch, the player node never moves
+     (moving a playing <video> can pause it). Button in the player and the "t" key; remembered. */
+  const theatre = (on) => {
+    on = on == null ? !$(".watch").classList.contains("theatre") : on;
+    $(".watch").classList.toggle("theatre", on); ls.set("theatre", on);
+    $("#theatreBtn").setAttribute("aria-pressed", on);
+  };
+  $("#theatreBtn").setAttribute("aria-pressed", $(".watch").classList.contains("theatre"));
+  $("#theatreBtn").onclick = (e) => { e.stopPropagation(); theatre(); };
+  const onKey = (e) => {
+    if (e.key !== "t" || e.ctrlKey || e.metaKey || e.altKey || isPhone()) return;
+    const t = e.target; if (t.closest && t.closest("input, textarea, select, [contenteditable]")) return;
+    e.preventDefault(); theatre();
+  };
+  document.addEventListener("keydown", onKey);
+
   main.addEventListener("click", seekHandler);
   function seekHandler(e) {
     const b = e.target.closest(".ts"); if (!b) return;
     const t = tsToSec(b.dataset.t);
-    if (sameAudio()) { P.seek(t); if (P.a.paused) P.a.play(); return; }
+    if (sameAudio()) { P.seek(t); if (hybrid && ytp && ytp.seekTo) ytSeek(t); if (P.a.paused) P.resume().catch(() => {}); return; }
     if (proxy) { startHybrid(t); return; }
     if (ytp && ytp.seekTo) { ytp.seekTo(t, true); ytp.playVideo(); $("#player").scrollIntoView({ behavior: "smooth", block: "center" }); }
   }
@@ -898,6 +1103,7 @@ async function pageWatch(vid, tParam) {
     toast(on ? "Saved to Watch later" : "Removed from Watch later");
   });
   cleanup = () => {
+    endHold(); document.removeEventListener("keydown", onKey);
     vFlush(); clearInterval(vTimer); clearTimeout(syncT); setHybrid(false);
     document.removeEventListener("visibilitychange", onWake);
     document.removeEventListener("visibilitychange", onVis); document.removeEventListener("audiochange", showCover);
