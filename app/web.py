@@ -363,6 +363,18 @@ async def _audio_src(vid, fmt, fresh=False):
         return _AU[k]
 
 
+@app.get("/api/captions/{vid}.vtt")
+def captions(vid: str):
+    """WebVTT captions from YouTube's caption track (the proxy player has no CC of its own). Empty if there are none."""
+    if not yt.VID_RE.match(vid):
+        raise HTTPException(404)
+    try:
+        body = yt.captions_vtt(vid)
+    except Exception:
+        body = "WEBVTT\n\n"
+    return Response(body, media_type="text/vtt; charset=utf-8", headers={"Cache-Control": "public, max-age=86400"})
+
+
 _PREFETCH = set()
 
 

@@ -231,6 +231,53 @@ def transcript(vid):
     return out
 
 
+def _cap_expired(url):
+    m = re.search(r"[?&]expire=(\d+)", url or "")
+    return bool(m) and int(m.group(1)) < time.time() + 120
+
+
+def captions(vid):
+    """Fine-grained caption cues for the player: {"lang", "kind", "cues": [[start_s, end_s, text]]}. Cached.
+    transcript() keeps 20 s chunks for the agents; on-screen captions need YouTube's own timing."""
+    p = _cache_path(vid, "cap")
+    if p.exists():
+        return json.loads(p.read_text())
+    meta = video_meta(vid)
+    lang, url, kind = _pick_track(meta)
+    if url and _cap_expired(url):  # timedtext URLs expire after a few hours
+        meta = video_meta(vid, refresh=True)
+        lang, url, kind = _pick_track(meta)
+    raw = []
+    if url:
+        _pace(1.0)
+        r = httpx.get(url, timeout=60, headers={"User-Agent": "Mozilla/5.0"})
+        r.raise_for_status()
+        for e in r.json().get("events") or []:
+            txt = html.unescape("".join(x.get("utf8", "") for x in (e.get("segs") or []))).replace("\n", " ").strip()
+            if txt:
+                st = (e.get("tStartMs") or 0) / 1000
+                raw.append([st, st + (e.get("dDurationMs") or 2000) / 1000, txt])
+    raw.sort(key=lambda c: c[0])
+    cues = []
+    for i, (st, en, txt) in enumerate(raw):  # one line at a time: a cue ends when the next one starts
+        if i + 1 < len(raw) and raw[i + 1][0] > st:
+            en = min(en, raw[i + 1][0])
+        if en - st >= 0.2:
+            cues.append([round(st, 2), round(en, 2), txt])
+    out = {"lang": lang, "kind": kind, "cues": cues}
+    p.write_text(json.dumps(out, ensure_ascii=False))
+    return out
+
+
+def captions_vtt(vid):
+    def ts(x):
+        ms = int(round(x * 1000))
+        return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d}.{ms % 1000:03d}"
+    c = captions(vid)
+    body = "".join(f"{ts(a)} --> {ts(b)}\n{t.replace('-->', '->')}\n\n" for a, b, t in c["cues"])
+    return f"WEBVTT\n\n{body}"
+
+
 def fmt_ts(s):
     s = int(s)
     return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"

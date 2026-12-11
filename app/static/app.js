@@ -372,7 +372,12 @@ class NativePlayer {
     vd.id = id; vd.muted = true; vd.playsInline = true; vd.setAttribute("playsinline", ""); vd.preload = "metadata";
     vd.controls = true; vd.setAttribute("controlslist", "nodownload noplaybackrate noremoteplayback"); vd.disablePictureInPicture = false;
     vd.poster = thumbUrl(o.videoId); vd.src = `/api/audio/${o.videoId}.mp4`;
+    // captions from YouTube's caption track, through the server; turned on/off with the player's CC button, remembered
+    const tr = document.createElement("track");
+    tr.kind = "subtitles"; tr.label = "Captions"; tr.src = `/api/captions/${o.videoId}.vtt`; vd.appendChild(tr);
     document.getElementById(id).replaceWith(vd);
+    const tt = vd.textTracks[0];
+    if (tt) { tt.mode = ls.get("cc", false) ? "showing" : "hidden"; vd.textTracks.addEventListener("change", () => ls.set("cc", tt.mode === "showing")); }
     this.v = vd; this.st = -1;
     const set = (st) => { if (st === this.st) return; this.st = st; if (ev.onStateChange) ev.onStateChange({ data: st, target: this }); };
     vd.addEventListener("playing", () => set(1)); vd.addEventListener("pause", () => set(2));
@@ -1098,4 +1103,13 @@ async function pageAbout() {
   </div>`;
 }
 
+/* With ?proxy=0 the browser talks to YouTube again (real player, YouTube thumbnails), which a home YouTube quota counts.
+   Say so on every page while it's on, with a way back. */
+if (!ytBlocked) {
+  const b = document.createElement("button");
+  b.className = "ytmode"; b.type = "button";
+  b.innerHTML = "YouTube player on<span class=\"ytmode-why\">: counts as YouTube time</span> · <u>Turn off</u>"; b.title = "This tab uses YouTube's own player and pictures, which a YouTube time limit counts";
+  b.onclick = () => { try { sessionStorage.setItem("htProxy", "1"); } catch (e) {} location.href = location.pathname; };
+  document.body.appendChild(b);
+}
 route();
