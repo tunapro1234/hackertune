@@ -71,7 +71,8 @@
   const hPush = history.pushState, hRep = history.replaceState;
   history.pushState = function () { const r = hPush.apply(this, arguments); onNav("push"); return r; };
   history.replaceState = function () { const r = hRep.apply(this, arguments); if (pg.path) pg.path = location.pathname + location.search; return r; };
-  window.addEventListener("popstate", () => onNav("pop"));
+  // a #hash-only change (a bottom sheet's history entry) is not a page view
+  window.addEventListener("popstate", () => { if (pg.path && location.pathname + location.search === pg.path) return; onNav("pop"); });
   let scrollRaf = 0;
   window.addEventListener("scroll", () => {
     if (scrollRaf) return;
@@ -160,7 +161,8 @@
   let lastMenu = null, moreAt = 0;
   const ACT = [["#bgBtn", "bg"], ["#toVideo", "to_video"], ["#tapPlay", "tap_play"], [".actions a[href*='youtube.com']", "yt"],
     ["#subBtn", "subscribe"], ["#scRefresh", "showcase_refresh"], ["[data-scroll]", "shelf_scroll"], ["#rvBtn", "channel_review"],
-    ["#fbtn", "filters"], [".chip[data-area]", "area"], ["[data-sort]", "sort"], ["#wx", "welcome_close"], ["#themeBtn", "theme"]];
+    ["#fbtn", "filters"], [".chip[data-area]", "area"], ["[data-sort]", "sort"], ["#wx", "welcome_close"], ["#themeBtn", "theme"],
+    [".wmenu [data-standin]", null], [".wmenu a[href*='youtube.com']", "yt"], ["[data-share]", "share"], ["[data-copyt]", "copy_t"]];
   const MINI = { miniClose: "close", miniThumb: "expand", miniTitle: "expand", miniBack: "back", miniFwd: "fwd", miniNext: "next", miniRate: "rate" };
   const watchVid = () => pathVid() || (P.cur && P.cur.vid) || null;
   document.addEventListener("click", (e) => {
@@ -202,6 +204,7 @@
     if (t.matches(".chat .sugg button")) { log("chat_send", pathVid(), null, { kind: pathVid() ? "video" : "steer", len: t.textContent.length, sugg: true }); return; }
     if (t.id === "more") { moreAt = now(); return; }
     for (const [s, a] of ACT) if (t.matches(s)) {
+      if (!a) return;  // a stand-in: the click it forwards to the real button is logged
       log("act", pathVid(), null, { a, on: a === "subscribe" ? t.textContent.trim() === "Subscribe" : undefined, x: t.dataset.area ?? t.dataset.sort ?? t.dataset.scroll });
       return;
     }
@@ -312,7 +315,9 @@
     nextReason = null;
     return r;
   };
-  P.next = function () { nextReason = endedAt && now() - endedAt < 3000 ? "auto_next" : "next"; try { return pNext.apply(this, arguments); } finally { nextReason = null; } };
+  // auto: the watch page end screen countdown ran out; no argument right after an end: the app's own autoplay;
+  // an explicit false is a user choice (end screen "Play now", the card)
+  P.next = function (auto) { nextReason = auto === true || (auto === undefined && endedAt && now() - endedAt < 3000) ? "auto_next" : "next"; try { return pNext.apply(this, arguments); } finally { nextReason = null; } };
   P.stop = function () { if (cur) quit(cur, "close"); cur = null; return pStop.apply(this, arguments); };
 
   const failAt = {};
@@ -399,6 +404,7 @@
   }
   const fsOn = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
   document.addEventListener("fullscreenchange", () => log("fs", pathVid(), null, { on: fsOn() }));
+  document.addEventListener("ht:fs", (e) => log("fs", pathVid(), null, { on: !!(e.detail && e.detail.on), pseudo: true }));
   document.addEventListener("webkitfullscreenchange", () => { if (!("onfullscreenchange" in document)) log("fs", pathVid(), null, { on: fsOn() }); });
 
   // the watch page's own player when it plays by itself (YouTube iframe with ?proxy=0, or the picture before hybrid): polled

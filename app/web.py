@@ -204,10 +204,70 @@ async def video(request: Request, vid: str):
         "duration": r["duration"], "views": r["views"], "upload_date": r["upload_date"], "status": r["status"],
         "quality": r["quality"], "card": db.jload(r["card"], {}), "ht": db.jload(r["ht"], None),
         "eval": db.jload(r["eval"], None), "triage": db.jload(r["triage"], None), "mentions": ments,
-        "related": (await asyncio.to_thread(reco.similar, vid)) or (await asyncio.to_thread(
-            reco.similar_text, f"{r['title'] or ''} {r['channel'] or ''}", 10, (vid,))),
+        "related": await asyncio.to_thread(_related, vid, f"{r['title'] or ''} {r['channel'] or ''}"),
         "state": dict(st) if st else {}, "chat": chat.messages(con, cid) if cid else [],
+        **_cached_meta(vid), "channel_info": _channel_info(con, uid, r["channel_id"]),
     }
+
+
+RELATED_MIN = 16
+
+
+def _related(vid, text):
+    """Up next: similar videos, padded with text matches (title + channel) so the column never ends early."""
+    out = reco.similar(vid) or []
+    if len(out) < RELATED_MIN:
+        have = {vid, *(x["vid"] for x in out)}
+        out += [x for x in reco.similar_text(text, 20 - len(out), tuple(have)) if x["vid"] not in have]
+    return out
+
+
+def _cached_meta(vid):
+    """Watch page fields from the yt-dlp meta cache only (never a network call here): chapters for the player's
+    progress bar, the YouTube description, and whether the video can play (live/upcoming, availability, age limit).
+    No cache file: all empty, treated as playable."""
+    out = {"chapters": [], "description": None, "live_status": None, "availability": None, "age_limit": None}
+    try:
+        p = yt._cache_path(vid, "meta")
+        if not p.exists():
+            return out
+        d = json.loads(p.read_text())
+        out["chapters"] = [{"start": int(c.get("start") or 0), "title": c.get("title") or ""}
+                           for c in (d.get("chapters") or [])][:60]
+        desc = d.get("description")
+        out["description"] = desc[:5000] if isinstance(desc, str) and desc.strip() else None
+        out["live_status"] = d.get("live_status") if isinstance(d.get("live_status"), str) else None
+        out["availability"] = d.get("availability") if isinstance(d.get("availability"), str) else None
+        out["age_limit"] = int(d["age_limit"]) if isinstance(d.get("age_limit"), (int, float)) else None
+    except Exception:
+        pass
+    return out
+
+
+def _channel_info(con, uid, cid):
+    """Avatar and subscriber count from the channel page's cache (file or memory, whatever its age; never a fetch),
+    and whether this user is subscribed."""
+    out = {"avatar": None, "followers": None, "subscribed": False}
+    if not cid:
+        return out
+    try:
+        out["subscribed"] = bool(con.execute("SELECT 1 FROM user_channels WHERE uid=? AND channel_id=?", (uid, cid)).fetchone())
+    except Exception:
+        pass
+    try:
+        k = channel._key(cid)
+        hit = channel._mem.get(k)
+        data = hit[1] if hit else None
+        if data is None:
+            p = config.CACHE / f"channel-{k}.json"
+            data = json.loads(p.read_text()) if p.exists() else None
+        if data:
+            out["avatar"] = data.get("avatar") if isinstance(data.get("avatar"), str) else None
+            f = data.get("followers")
+            out["followers"] = int(f) if isinstance(f, (int, float)) else None
+    except Exception:
+        pass
+    return out
 
 
 @app.post("/api/video/{vid}/state")
