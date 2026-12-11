@@ -130,9 +130,10 @@ async def areas():
 
 
 @app.get("/api/feed")
-async def feed(request: Request, page: int = 0, seed: str = "0", area: str = None):
+async def feed(request: Request, page: int = 0, seed: str = "0", area: str = None, mode: str = None):
     con, uid = con_user(request)
-    return await asyncio.to_thread(reco.build_feed, con, uid, max(0, min(page, 40)), seed[:20], area or None)
+    return await asyncio.to_thread(reco.build_feed, con, uid, max(0, min(page, 40)), seed[:20], area or None,
+                                   mode=mode or None, log=True)
 
 
 @app.get("/api/search")
