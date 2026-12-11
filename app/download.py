@@ -4,9 +4,11 @@
      POST /api/download/<vid>      start (or join) a job, returns its status
      GET  /api/download/<vid>      status only: none | queued | running | merging | ready | error (+ progress 0..1)
      GET  /api/download/<vid>.mp4  the finished file (FileResponse, Range-capable); 404 + status JSON until ready
-   yt-dlp fetches the same two formats the stream proxy in web.py serves (picture 136/135/134, sound 140/139) in
-   chunks and joins them with `ffmpeg -c copy -movflags +faststart` (no re-encoding). Old and excess files are
-   removed by age / total size; a job refuses to start when the disk is nearly full.
+   The two streams come the same way the stream proxy in web.py gets them (web._audio_src: one `yt-dlp -g` for
+   picture 136/135/134 + sound 140/139, then 4 MB Range requests, re-resolving on 403/410). yt-dlp's own
+   download step is not used: YouTube intermittently answers it 403 while the proxy path keeps working. ffmpeg
+   then joins them with `-c copy -movflags +faststart` (no re-encoding). Old and excess files are removed by
+   age / total size; a job refuses to start when the disk is nearly full.
 
 2. Streaming for native players: HLS playlists that point at the existing stream proxy (/api/audio/<vid>.mp4 and
    .m4a) with byte ranges taken from each stream's `sidx` index. AVPlayer / ExoPlayer then play picture and sound as
@@ -41,7 +43,7 @@ MIN_FREE = int(float(os.environ.get("YT_DL_MIN_FREE_GB") or 8) * 1024 ** 3)   # 
 MAX_JOBS = int(os.environ.get("YT_DL_MAX_JOBS") or 2)
 MAX_DURATION_S = int(os.environ.get("YT_DL_MAX_DURATION_S") or 4 * 3600)
 JOB_TIMEOUT_S = 45 * 60
-FMT = "(136/135/134/bestvideo[ext=mp4][vcodec^=avc1][height<=720])+(140/139/bestaudio[ext=m4a])"
+FETCH_TRIES = 6       # per chunk: re-resolve the stream URL on 403/410, back off on other errors
 
 _jobs = {}            # vid -> {"status", "progress", "error", "started", "task"}
 _sem = None
@@ -111,17 +113,53 @@ def cleanup(now=None):
         total -= s
 
 
-def _parse_progress(line, sizes, got):
-    """yt-dlp prints `HTSIZE <video bytes> <audio bytes>` once, then `HTDL <format_id> <downloaded> <total>` lines."""
-    p = line.split()
-    if p[:1] == ["HTSIZE"]:
-        for i, x in enumerate(p[1:3]):
-            if x.isdigit():
-                sizes[i] = int(x)
-    elif p[:1] == ["HTDL"] and len(p) >= 4 and p[2].isdigit():
-        got[p[1]] = (int(p[2]), int(p[3]) if p[3].isdigit() else None)
-    total = sum(s for s in sizes if s) or sum(t or 0 for _, t in got.values())
-    return min(0.99, sum(d for d, _ in got.values()) / total) if total else 0.0
+async def _fetch_stream(vid, fmt, dest, got, key):
+    """Copy one proxied stream (fmt "mp4" = picture, "m4a" = sound) to dest in CHUNK-sized Range requests, like the
+    /api/audio proxy does. got[key] = [bytes so far, total] is updated as chunks arrive."""
+    from . import web  # lazy: web imports this module
+    src = await web._audio_src(vid, fmt)
+    total = src["clen"] or None
+    pos, fails = 0, 0
+    got[key] = [0, total]
+    with open(dest, "wb") as fh:
+        while total is None or pos < total:
+            end = pos + web.CHUNK - 1 if total is None else min(total - 1, pos + web.CHUNK - 1)
+            try:
+                r = await web._http.get(src["url"], headers={"Range": f"bytes={pos}-{end}"})
+                status, body = r.status_code, r.content
+            except Exception as e:  # network hiccup
+                status, body = f"{type(e).__name__}", b""
+            if status in (403, 410):  # the signed URL went stale or was refused: resolve again
+                fails += 1
+                if fails > FETCH_TRIES:
+                    raise RuntimeError(f"YouTube {status} for the {fmt} stream")
+                src = await web._audio_src(vid, fmt, fresh=True)
+                continue
+            if status != 206 or not body:
+                fails += 1
+                if fails > FETCH_TRIES:
+                    raise RuntimeError(f"YouTube answered {status} for the {fmt} stream")
+                await asyncio.sleep(min(30, 2 ** fails))
+                continue
+            if total is None:
+                m = re.search(r"/(\d+)$", r.headers.get("content-range", ""))
+                total = int(m.group(1)) if m else None
+                got[key][1] = total
+            fh.write(body)
+            pos += len(body)
+            got[key][0] = pos
+            fails = 0
+            if total is None and len(body) < web.CHUNK:
+                break
+    return pos
+
+
+def _mux(video, audio, out):
+    r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(video), "-i", str(audio),
+                        "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-movflags", "+faststart", str(out)],
+                       capture_output=True, text=True, timeout=15 * 60)
+    if r.returncode != 0:
+        raise RuntimeError("ffmpeg failed: " + r.stderr.strip()[-300:])
 
 
 async def _run(vid, j):
@@ -137,41 +175,31 @@ async def _run(vid, j):
             shutil.rmtree(tmp, ignore_errors=True)
             tmp.mkdir(parents=True)
             j["status"] = "running"
-            cmd = [config.YTDLP_BIN, "--js-runtimes", "node", "--no-warnings", "--no-playlist", "--no-mtime",
-                   "-f", FMT, "--merge-output-format", "mp4",
-                   "--postprocessor-args", "Merger+ffmpeg_o:-movflags +faststart",
-                   "--http-chunk-size", "10M", "--newline", "--progress", "--no-simulate",
-                   "--print", "before_dl:HTSIZE %(requested_formats.0.filesize,requested_formats.0.filesize_approx)s "
-                              "%(requested_formats.1.filesize,requested_formats.1.filesize_approx)s",
-                   "--progress-template", "download:HTDL %(info.format_id)s %(progress.downloaded_bytes)s "
-                                          "%(progress.total_bytes,progress.total_bytes_estimate)s",
-                   "-o", str(tmp / f"{vid}.%(ext)s"), f"https://www.youtube.com/watch?v={vid}"]
-            proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE,
-                                                        stderr=asyncio.subprocess.PIPE)
-            sizes, got, tail = [None, None], {}, []
+            got = {}
 
-            async def read_out():
-                async for raw in proc.stdout:
-                    line = raw.decode(errors="replace").strip()
-                    if line.startswith(("HTSIZE", "HTDL")):
-                        j["progress"] = _parse_progress(line, sizes, got)
-                        if len(got) >= 2 and all(d and t and d >= t for d, t in got.values()):
-                            j["status"] = "merging"
+            async def progress():
+                while True:
+                    await asyncio.sleep(0.5)
+                    total = sum((t or 0) for _, t in got.values())
+                    if len(got) == 2 and total:
+                        j["progress"] = min(0.97, 0.97 * sum(d for d, _ in got.values()) / total)
 
-            async def read_err():
-                async for raw in proc.stderr:
-                    tail.append(raw.decode(errors="replace").strip())
-                    del tail[:-5]
-
+            ticker = asyncio.get_running_loop().create_task(progress())
             try:
-                await asyncio.wait_for(asyncio.gather(read_out(), read_err(), proc.wait()), JOB_TIMEOUT_S)
-            except asyncio.TimeoutError:
-                proc.kill()
+                async with asyncio.timeout(JOB_TIMEOUT_S), asyncio.TaskGroup() as tg:  # one fails -> both stop
+                    tg.create_task(_fetch_stream(vid, "mp4", tmp / "video.mp4", got, "v"))
+                    tg.create_task(_fetch_stream(vid, "m4a", tmp / "audio.m4a", got, "a"))
+            except TimeoutError:
                 raise RuntimeError("timed out")
+            except ExceptionGroup as eg:
+                raise eg.exceptions[0]
+            finally:
+                ticker.cancel()
+            j["status"], j["progress"] = "merging", 0.97
+            await asyncio.to_thread(_mux, tmp / "video.mp4", tmp / "audio.m4a", tmp / f"{vid}.mp4")
             out = tmp / f"{vid}.mp4"
-            if proc.returncode != 0 or not out.exists():
-                raise RuntimeError("yt-dlp failed: " + " | ".join(tail)[-300:])
-            j["status"] = "merging"
+            if not out.exists():
+                raise RuntimeError("ffmpeg made no file")
             streams = await asyncio.to_thread(_probe_streams, out)
             if not {"video", "audio"} <= streams:
                 raise RuntimeError(f"the file is missing a stream ({sorted(streams)})")
