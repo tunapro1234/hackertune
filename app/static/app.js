@@ -773,10 +773,34 @@ function chatBox({ kind, vid, title, intro, suggestions, onChange, messages }) {
 }
 
 /* ---------- watch ---------- */
+const playerHTML = (vid, tap) => `<div class="player" id="player"><div id="ytp"></div>${tap ? `<button class="tapplay" id="tapPlay" style="background-image:url(${thumbUrl(vid)})" aria-label="Play"><span class="pc"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></span><span class="pt">${isPhone() ? "Keeps playing with the screen off" : "Play"}</span></button>` : ""}<div class="audio-cover" id="cover" hidden style="background-image:url(${thumbUrl(vid)})"><div><b>Playing in the background</b><span class="small">You can turn the screen off; the sound keeps going.</span><br><br><button class="btn" id="toVideo">${I.video}Switch to video</button></div></div><button class="theatre-btn" id="theatreBtn" aria-label="Theatre mode (t)" title="Theatre mode (t)"><svg viewBox="0 0 24 24"><path d="M2 6h20v12H2V6zm2 2v8h16V8H4z"/></svg></button><div class="hold2x" id="hold2x" hidden>2× <svg viewBox="0 0 24 24"><path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/></svg></div></div>`;
 async function pageWatch(vid, tParam) {
-  main.innerHTML = `<div class="watch"><div><div class="player skel"></div></div><div></div></div>`;
+  /* Proxy player: the play button needs nothing from the server, so it is on screen at once and works while
+     /api/video is slow or failing. A tap before the details arrive starts the sound in the tap (iOS rule); the rest
+     of the page joins it when they arrive, keeping this same player node. */
+  const early = ytBlocked && !(P.cur && P.cur.vid === vid);
+  let earlyTap = false;
+  main.innerHTML = early ? `<div class="watch${ls.get("theatre", false) ? " theatre" : ""}"><div class="wmain">${playerHTML(vid, true)}</div><div></div></div>` : `<div class="watch"><div><div class="player skel"></div></div><div></div></div>`;
+  if (early) $("#tapPlay").onclick = () => {
+    earlyTap = true; $("#tapPlay").remove();
+    const pr = P.play({ vid, title: vid }, tParam || 0, null); if (pr) pr.catch(() => {});
+  };
   const ytOk = loadYT().then(() => true, () => false);
-  const v = await api(`/api/video/${encodeURIComponent(vid)}`);
+  const path = location.pathname;
+  let v;
+  for (let i = 0; ; i++) {
+    // a hung request never rejects: cap each try so the retry (and the error) can happen
+    const sig = window.AbortSignal && AbortSignal.timeout ? { signal: AbortSignal.timeout(12000) } : {};
+    try { v = await api(`/api/video/${encodeURIComponent(vid)}`, sig); break; } catch (e) {
+      if (location.pathname !== path) return;
+      if (i < 2 && !/not in the catalog|Couldn't load/.test(e.message)) { await new Promise((r) => setTimeout(r, 1500 * (i + 1))); continue; }
+      if (!early) throw e;
+      $(".wmain").insertAdjacentHTML("beforeend", `<div class="empty">Couldn't load the details: ${esc(e.message)}</div>`);
+      return;
+    }
+  }
+  if (location.pathname !== path) return;  // the user moved on while it loaded
+  const keep = early && $("#player");
   const proxy = !(await ytOk);  // YouTube unreachable: picture and sound both come through this server (always hybrid)
   document.title = `${v.title} - ${TITLE}`;
   const c = v.card || {}, ev = v.eval, ht = v.ht && v.ht.hn, st = v.state || {};
@@ -789,9 +813,9 @@ async function pageWatch(vid, tParam) {
   const queue = v.related.map((r) => ({ vid: r.vid, title: r.title, channel: r.channel, duration: r.duration }));
   const autoBg = ls.get("autoBg", true);
   const hybridOk = proxy || (isPhone() && autoBg);  // on phones: sound from <audio>, picture from a muted iframe (sound keeps going when locked)
-  main.innerHTML = `<div class="watch">
+  main.innerHTML = `<div class="watch${ls.get("theatre", false) ? " theatre" : ""}">
     <div class="wmain">
-      <div class="player" id="player"><div id="ytp"></div>${hybridOk && !(P.cur && P.cur.vid === v.vid) ? `<button class="tapplay" id="tapPlay" style="background-image:url(${thumbUrl(v.vid)})" aria-label="Play"><span class="pc"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></span><span class="pt">${isPhone() ? "Keeps playing with the screen off" : "Play"}</span></button>` : ""}<div class="audio-cover" id="cover" hidden style="background-image:url(${thumbUrl(v.vid)})"><div><b>Playing in the background</b><span class="small">You can turn the screen off; the sound keeps going.</span><br><br><button class="btn" id="toVideo">${I.video}Switch to video</button></div></div><div class="hold2x" id="hold2x" hidden>2× <svg viewBox="0 0 24 24"><path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/></svg></div></div>
+      ${playerHTML(v.vid, hybridOk && !(P.cur && P.cur.vid === v.vid))}
       <div class="wbody">
       <h1 class="wtitle">${esc(v.title)}</h1>
       <div class="wrow">
@@ -834,6 +858,11 @@ async function pageWatch(vid, tParam) {
       <div id="rels">${v.related.map((r) => `<a class="rel" href="/v/${r.vid}" data-link><span class="thumb">${thumb(r.vid)}${r.duration ? `<span class="dur">${fmtDur(r.duration)}</span>` : ""}</span><span><span class="t">${esc(r.title)}</span><span class="m">${esc(r.channel || "")}</span><span class="m">${esc(metaLine(r))}</span></span></a>`).join("")}</div>
     </aside>
   </div>`;
+  if (keep) $("#player").replaceWith(keep);
+  if (earlyTap && P.cur && P.cur.vid === v.vid) {  // tapped before the details came: give the sound its title, queue and resume point
+    P.cur = vinfo; P.queue = queue; P.meta(); P.ui();
+    if (resumeAt && tParam == null && P.a.currentTime < 10) P.seek(resumeAt);
+  }
   const cb = chatBox({
     kind: "video", vid: v.vid, title: "Talk about this video", messages: v.chat,
     intro: "Ask anything about the video: a summary, whether a claim holds up, an explanation of a part, what to watch next. I read the transcript and the HN comments. Say “more videos like this” and I'll update your algorithm too.",
@@ -1038,6 +1067,22 @@ async function pageWatch(vid, tParam) {
   for (const k of ["pointerup", "pointercancel", "touchend", "touchcancel", "mouseup", "click", "dblclick"]) pl.addEventListener(k, onEnd, true);
   pl.addEventListener("contextmenu", (e) => { if (held || hold || Date.now() - touchAt < 1500) e.preventDefault(); }, true);
 
+  /* theatre mode (desktop): the player spans the content width; a CSS-only layout switch, the player node never moves
+     (moving a playing <video> can pause it). Button in the player and the "t" key; remembered. */
+  const theatre = (on) => {
+    on = on == null ? !$(".watch").classList.contains("theatre") : on;
+    $(".watch").classList.toggle("theatre", on); ls.set("theatre", on);
+    $("#theatreBtn").setAttribute("aria-pressed", on);
+  };
+  $("#theatreBtn").setAttribute("aria-pressed", $(".watch").classList.contains("theatre"));
+  $("#theatreBtn").onclick = (e) => { e.stopPropagation(); theatre(); };
+  const onKey = (e) => {
+    if (e.key !== "t" || e.ctrlKey || e.metaKey || e.altKey || isPhone()) return;
+    const t = e.target; if (t.closest && t.closest("input, textarea, select, [contenteditable]")) return;
+    e.preventDefault(); theatre();
+  };
+  document.addEventListener("keydown", onKey);
+
   main.addEventListener("click", seekHandler);
   function seekHandler(e) {
     const b = e.target.closest(".ts"); if (!b) return;
@@ -1058,7 +1103,8 @@ async function pageWatch(vid, tParam) {
     toast(on ? "Saved to Watch later" : "Removed from Watch later");
   });
   cleanup = () => {
-    endHold(); vFlush(); clearInterval(vTimer); clearTimeout(syncT); setHybrid(false);
+    endHold(); document.removeEventListener("keydown", onKey);
+    vFlush(); clearInterval(vTimer); clearTimeout(syncT); setHybrid(false);
     document.removeEventListener("visibilitychange", onWake);
     document.removeEventListener("visibilitychange", onVis); document.removeEventListener("audiochange", showCover);
     mq.removeEventListener("change", place); main.removeEventListener("click", seekHandler);

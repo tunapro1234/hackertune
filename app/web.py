@@ -121,7 +121,8 @@ async def me(request: Request):
 
 @app.get("/api/areas")
 async def areas():
-    ix = reco.index()
+    # reco.index() can rebuild the index (seconds of CPU): off the event loop, or every request and stream stalls with it
+    ix = await asyncio.to_thread(reco.index)
     cnt = {}
     for m in ix.metas:
         for a in m["areas"]:
