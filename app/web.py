@@ -14,13 +14,14 @@ from urllib.parse import parse_qs, quote, urlparse
 
 import httpx
 
-from . import agents, channel, chat, config, db, llm, reco, showcase, telemetry, tools, yt
+from . import agents, channel, chat, config, db, download, llm, reco, showcase, telemetry, tools, yt
 from .pipeline import get_profile
 
 db.init()
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.mount("/static", StaticFiles(directory=config.STATIC), name="static")
 app.include_router(telemetry.router)  # POST /api/ev: behaviour log
+app.include_router(download.router)  # mobile app: offline downloads + HLS (app/download.py)
 PUBLIC = config.PUBLIC_URL
 
 
