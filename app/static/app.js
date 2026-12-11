@@ -28,9 +28,17 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const ago = (ts) => { const s = Date.now() / 1000 - ts; if (s < 60) return "just now"; if (s < 3600) return `${plural(Math.floor(s / 60), "minute")} ago`; if (s < 86400) return `${plural(Math.floor(s / 3600), "hour")} ago`; if (s < 30 * 86400) return `${plural(Math.floor(s / 86400), "day")} ago`; if (s < 365 * 86400) return `${plural(Math.floor(s / (30 * 86400)), "month")} ago`; return `${plural(Math.floor(s / (365 * 86400)), "year")} ago`; };
 const dateAgo = (d) => d ? ago(Date.UTC(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6, 8)) / 1000) : "";
 const fmtViews = (n) => { if (n == null) return ""; const f = (x) => x.toLocaleString("en-US", { maximumFractionDigits: x < 10 ? 1 : 0 }); if (n >= 1e9) return `${f(n / 1e9)}B views`; if (n >= 1e6) return `${f(n / 1e6)}M views`; if (n >= 1e3) return `${f(n / 1e3)}K views`; return plural(n, "view"); };
-/* When YouTube can't be reached (the player script fails to load, e.g. a DNS block on the home network) pictures and
-   video come through this server instead: images via /api/img, video via the stream proxy (see NativePlayer). */
-let ytBlocked = false;
+/* By default the browser never contacts YouTube: pictures come through /api/img and video and sound through this
+   server's stream proxy (see NativePlayer). A home DNS can count or block YouTube hosts (a daily YouTube quota), and
+   HackerTune must neither spend that quota nor break when it runs out. ?proxy=0 brings back the YouTube iframe player
+   for this tab (it also falls back to the proxy if YouTube can't be reached); ?proxy=1 switches back. */
+let ytBlocked = (() => {
+  try {
+    const q = new URLSearchParams(location.search).get("proxy");
+    if (q === "0" || q === "1") sessionStorage.setItem("htProxy", q);
+    return sessionStorage.getItem("htProxy") !== "0";
+  } catch (e) { return true; }
+})();
 const yimg = (u) => ytBlocked && u ? `/api/img?u=${encodeURIComponent(u)}` : u;
 const thumbUrl = (vid) => yimg(`https://i.ytimg.com/vi/${vid}/hqdefault.jpg`);
 function thumbErr(img) {  // hq2 (no letterbox) -> hqdefault -> this server's proxy -> give up
@@ -344,8 +352,7 @@ function loadYT() {
   ytReady = new Promise((res, rej) => {
     if (window.YT && window.YT.Player) return res(window.YT);
     const fail = () => { ytBlocked = true; rej(new Error("YouTube unreachable")); };
-    // ?proxy=1 forces the server-proxy mode for this tab (for testing without a YouTube block); ?proxy=0 turns it off
-    try { const q = new URLSearchParams(location.search).get("proxy"); if (q != null) sessionStorage.setItem("htProxy", q); if (sessionStorage.getItem("htProxy") === "1") return fail(); } catch (e) {}
+    if (ytBlocked) return fail();  // proxy mode: never load YouTube's script
     const t = setTimeout(fail, 10000);
     window.onYouTubeIframeAPIReady = () => { clearTimeout(t); res(window.YT); };
     const s = document.createElement("script"); s.src = "https://www.youtube.com/iframe_api"; s.async = true;
@@ -363,6 +370,7 @@ class NativePlayer {
   constructor(id, o) {
     const vd = document.createElement("video"), ev = o.events || {}, start = (o.playerVars || {}).start || 0;
     vd.id = id; vd.muted = true; vd.playsInline = true; vd.setAttribute("playsinline", ""); vd.preload = "metadata";
+    vd.controls = true; vd.setAttribute("controlslist", "nodownload noplaybackrate noremoteplayback"); vd.disablePictureInPicture = false;
     vd.poster = thumbUrl(o.videoId); vd.src = `/api/audio/${o.videoId}.mp4`;
     document.getElementById(id).replaceWith(vd);
     this.v = vd; this.st = -1;
@@ -709,7 +717,7 @@ async function pageWatch(vid, tParam) {
   const hybridOk = proxy || (isPhone() && autoBg);  // on phones: sound from <audio>, picture from a muted iframe (sound keeps going when locked)
   main.innerHTML = `<div class="watch">
     <div class="wmain">
-      <div class="player" id="player"><div id="ytp"></div>${hybridOk && !(P.cur && P.cur.vid === v.vid) ? `<button class="tapplay" id="tapPlay" style="background-image:url(${thumbUrl(v.vid)})" aria-label="Play"><span class="pc"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></span><span class="pt">Keeps playing with the screen off</span></button>` : ""}<div class="audio-cover" id="cover" hidden style="background-image:url(${thumbUrl(v.vid)})"><div><b>Playing in the background</b><span class="small">You can turn the screen off; the sound keeps going.</span><br><br><button class="btn" id="toVideo">${I.video}Switch to video</button></div></div></div>
+      <div class="player" id="player"><div id="ytp"></div>${hybridOk && !(P.cur && P.cur.vid === v.vid) ? `<button class="tapplay" id="tapPlay" style="background-image:url(${thumbUrl(v.vid)})" aria-label="Play"><span class="pc"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></span><span class="pt">${isPhone() ? "Keeps playing with the screen off" : "Play"}</span></button>` : ""}<div class="audio-cover" id="cover" hidden style="background-image:url(${thumbUrl(v.vid)})"><div><b>Playing in the background</b><span class="small">You can turn the screen off; the sound keeps going.</span><br><br><button class="btn" id="toVideo">${I.video}Switch to video</button></div></div></div>
       <div class="wbody">
       <h1 class="wtitle">${esc(v.title)}</h1>
       <div class="wrow">
@@ -1076,7 +1084,7 @@ async function pageAbout() {
   <h2 style="margin-top:24px">Account and privacy</h2>
   <p>There are no accounts. Your browser gets a random identity cookie; your likes, subscriptions, history, profile and chats live on the server under that identity. To move to another device, open your sync link (don't share it):</p>
   <div class="copy">${esc(me.sync_url)}</div>
-  <p class="small muted" style="margin-top:10px">The video player is embedded via youtube-nocookie.com. Background audio is streamed from YouTube through this server and not stored. Chat messages are sent to Anthropic's Claude model to produce replies.</p>
+  <p class="small muted" style="margin-top:10px">Video, audio and thumbnails are streamed from YouTube through this server and not stored; your browser doesn't contact YouTube. Chat messages are sent to Anthropic's Claude model to produce replies.</p>
   <h2 style="margin-top:24px">Credits</h2>
   <p class="small">Data: <a href="https://hackertube.org" target="_blank" rel="noopener">HackerTube</a> (ODC-By 1.0) and <a href="https://huggingface.co/datasets/open-index/hacker-news" target="_blank" rel="noopener">open-index/hacker-news</a>. The layout is inspired by HackerTube; the code is this site's own (<a href="https://github.com/tunapro1234/hackertune" target="_blank" rel="noopener">source</a>). Hacker News data belongs to Y Combinator; comments belong to their authors. Video titles and channel names belong to their owners. This site is not affiliated with YouTube, Google, Hacker News or Y Combinator.</p>
   </div>`;

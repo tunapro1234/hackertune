@@ -25,6 +25,8 @@ audio that keeps playing with the phone's screen off. The UI is in English; this
 - **Konuşarak yönlendirilen algoritma:** "daha az siyaset, daha çok donanım" dersin, profilin açıkça güncellenir.
 - **Ekran kapalıyken dinleme:** telefonda ses kendi `<audio>` oynatıcısından gelir, video sessiz ve senkron akar;
   telefonu kilitlesen de ses sürer (iPhone'da gerçek cihazda doğrulandı). Kilit ekranı kontrolleri Media Session ile.
+- **Tarayıcı YouTube'a hiç bağlanmaz:** görüntü (720p), ses ve küçük resimler sunucu vekilinden gelir; ev DNS'indeki
+  YouTube kotasını yakmaz, kota dolunca da çalışır. YouTube oynatıcısı istenirse `?proxy=0` (sekme boyunca), geri `?proxy=1`.
 - **İzleme geçmişi:** video ya da ses, kaldığın saniyeyle kaydedilir; kaldığın yerden devam.
 - Hesap yok: rastgele kimlik çerezi + cihazlar arası senkron linki.
 

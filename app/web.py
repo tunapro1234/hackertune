@@ -179,6 +179,7 @@ def _add_outside_video(con, vid):
 async def video(request: Request, vid: str):
     if not yt.VID_RE.match(vid):
         raise HTTPException(404)
+    _prefetch_src(vid)  # the play button needs the stream URLs; resolve them while the page loads
     con, uid = con_user(request)
     r = con.execute("SELECT * FROM videos WHERE vid=?", (vid,)).fetchone()
     if not r:
@@ -305,7 +306,7 @@ async def video_progress(request: Request, vid: str):
 # sunucunun IP'sine bağlı olduğu için tarayıcıya doğrudan verilemez; buradan parça parça (Range) aktarılır.
 
 _AU = {}
-_AU_LOCK = asyncio.Lock()
+_AU_LOCKS = {}
 FORMATS = {"m4a": ("140/139/bestaudio[ext=m4a]", "audio/mp4"), "webm": ("251/250/249/bestaudio[ext=webm]", "audio/webm"),
            # sessiz görüntü (YouTube artık birleşik mp4 vermiyor): YouTube'a erişilemeyen istemcide <video> bunu,
            # sesi yukarıdaki <audio> akışından çalar (hibrit mod). H.264 ki iOS da oynatsın.
@@ -316,38 +317,69 @@ _http = httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=60.0), follow_redirec
                                                  "Chrome/124.0 Safari/537.36"})
 
 
+async def _src_entry(url):
+    q = parse_qs(urlparse(url).query)
+    clen = int(q["clen"][0]) if "clen" in q else None
+    if not clen:
+        h = await _http.head(url)
+        clen = int(h.headers.get("content-length") or 0)
+    return {"url": url, "clen": clen, "exp": int(q.get("expire", [time.time() + 3600])[0]),
+            "dur": float(q["dur"][0]) if "dur" in q else None}
+
+
 async def _audio_src(vid, fmt, fresh=False):
+    """Stream URL for (vid, fmt). The watch page asks for picture (mp4) and sound (m4a) at the same moment, so those two
+    are resolved together in one yt-dlp call. One lock per video: different videos resolve in parallel."""
     k = (vid, fmt)
     c = _AU.get(k)
     if c and not fresh and c["exp"] - time.time() > 900:
         return c
-    async with _AU_LOCK:
+    lock = _AU_LOCKS.setdefault(vid, asyncio.Lock())
+    async with lock:
         c = _AU.get(k)
         if c and not fresh and c["exp"] - time.time() > 900:
             return c
+        pair = fmt in ("mp4", "m4a")
+        spec = f"({FORMATS['mp4'][0]})+({FORMATS['m4a'][0]})" if pair else FORMATS[fmt][0]
         proc = await asyncio.create_subprocess_exec(
-            config.YTDLP_BIN, "--js-runtimes", "node", "--no-warnings", "--no-playlist", "-f", FORMATS[fmt][0], "-g",
+            config.YTDLP_BIN, "--js-runtimes", "node", "--no-warnings", "--no-playlist", "-f", spec, "-g",
             f"https://www.youtube.com/watch?v={vid}", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         try:
             out, err = await asyncio.wait_for(proc.communicate(), 60)
         except asyncio.TimeoutError:
             proc.kill()
-            raise HTTPException(504, "Timed out getting the YouTube audio URL")
-        url = out.decode().strip().splitlines()[0] if out.strip() else ""
-        if not url.startswith("http"):
-            raise HTTPException(502, "Could not get the audio stream: " + err.decode()[-200:])
-        q = parse_qs(urlparse(url).query)
-        clen = int(q["clen"][0]) if "clen" in q else None
-        if not clen:
-            h = await _http.head(url)
-            clen = int(h.headers.get("content-length") or 0)
-        c = {"url": url, "clen": clen, "exp": int(q.get("expire", [time.time() + 3600])[0]),
-             "dur": float(q["dur"][0]) if "dur" in q else None}
-        _AU[k] = c
+            raise HTTPException(504, "Timed out getting the YouTube stream URL")
+        urls = [u for u in out.decode().split() if u.startswith("http")]
+        if not urls or (pair and len(urls) < 2):
+            raise HTTPException(502, "Could not get the stream: " + err.decode()[-200:])
+        got = dict(zip(("mp4", "m4a"), urls)) if pair else {fmt: urls[0]}
+        for f, u in got.items():
+            _AU[(vid, f)] = await _src_entry(u)
         if len(_AU) > 300:
             for kk in sorted(_AU, key=lambda x: _AU[x]["exp"])[:100]:
                 _AU.pop(kk, None)
-        return c
+            for v_ in [v_ for v_ in _AU_LOCKS if not _AU_LOCKS[v_].locked() and not any(kk[0] == v_ for kk in _AU)]:
+                _AU_LOCKS.pop(v_, None)
+        return _AU[k]
+
+
+_PREFETCH = set()
+
+
+def _prefetch_src(vid):
+    c = _AU.get((vid, "mp4"))
+    if (c and c["exp"] - time.time() > 900) or vid in _PREFETCH:
+        return
+
+    async def run():
+        try:
+            await _audio_src(vid, "mp4")
+        except Exception:
+            pass
+        finally:
+            _PREFETCH.discard(vid)
+    _PREFETCH.add(vid)
+    asyncio.get_running_loop().create_task(run())
 
 
 @app.get("/api/audio/{vid}.{fmt}")
