@@ -83,7 +83,7 @@ CREATE TABLE IF NOT EXISTS jobs (           -- bp ile açılan Claude Code agent
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, agent);
 CREATE TABLE IF NOT EXISTS watch (           -- izleme geçmişi (her açılış bir oturum)
-  -- CFV (cfv-predict) bu tabloyu salt-okur kopyalıyor (günde 1, Tuna'nın uid'i): sütun adı/anlamı değişirse cfv-predict'e haber ver.
+  -- CFV bu tabloyu salt-okur kopyalıyor (günde 1, Tuna'nın uid'i): sütun adı/anlamı değişirse cfv-main'e haber ver.
   -- seconds = gerçekten çalan sn, hidden_s = bunun sayfa gizliyken (ekran kapalı) çalan kısmı, mode: video = görüntü ekranda, audio = yalnız ses
   id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT, vid TEXT, mode TEXT,
   started_at REAL, updated_at REAL, pos REAL, dur REAL, seconds REAL DEFAULT 0
