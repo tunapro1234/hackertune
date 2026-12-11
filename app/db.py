@@ -108,6 +108,15 @@ CREATE TABLE IF NOT EXISTS feed_served (     -- every home-feed card sent to a c
   policy TEXT                        -- ranking policy version (reco.POLICY)
 );
 CREATE INDEX IF NOT EXISTS feed_served_uid ON feed_served(uid, ts);
+CREATE TABLE IF NOT EXISTS ev (              -- behaviour log from the browser (app/telemetry.py, static/track.js)
+  -- ts = client event time corrected to server clock; sid = browser session; kind = allowlisted event kind;
+  -- pos = media position (s) when it applies; data = JSON with the kind's fields (see telemetry.KINDS)
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, uid TEXT, sid TEXT, kind TEXT, vid TEXT, pos REAL, data TEXT
+);
+CREATE INDEX IF NOT EXISTS ev_uid ON ev(uid, ts);
+CREATE INDEX IF NOT EXISTS ev_vid ON ev(vid, kind);
+CREATE INDEX IF NOT EXISTS ev_kind ON ev(kind, ts);
+CREATE INDEX IF NOT EXISTS ev_sid ON ev(sid);
 """
 
 
